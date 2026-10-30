@@ -100,8 +100,6 @@ final class HUDRouter {
     // MARK: 状态
 
     private(set) var level: Level = .hidden
-    /// 未激活功能时的输入内容（关键词）。
-    var keywordBuffer: String = ""
 
     var clipboardQuery: String = ""
     var calcExpression: String = ""
@@ -135,11 +133,15 @@ final class HUDRouter {
         return nil
     }
 
-    /// 当前激活功能是否接收文本（截图为 false）。
+    /// 工具条上的功能顺序（来自设置）。Tab、方向键、⌘1–N 都按它计算。
+    var orderedModules: [ModuleID] {
+        settings?.orderedModules ?? ModuleID.allCases
+    }
+
+    /// 当前激活功能是否接收文本（截图与工具条空态都不接收）。
     var acceptsText: Bool {
         switch level {
-        case .hidden: false
-        case .bar: true
+        case .hidden, .bar: false
         case .module(let module): module.acceptsText
         }
     }
@@ -158,7 +160,7 @@ final class HUDRouter {
 
     var text: String {
         switch level {
-        case .hidden, .bar: keywordBuffer
+        case .hidden, .bar: ""
         case .module(.clipboard): clipboardQuery
         case .module(.calculator): calcExpression
         case .module(.translation): translationSource
@@ -169,12 +171,9 @@ final class HUDRouter {
     /// 用户键入（来自隐形输入框）。会触发各层级联动。
     func applyText(_ value: String, fromField: Bool) {
         switch level {
-        case .hidden:
-            break
-        case .bar:
-            keywordBuffer = value
-            guard fromField else { return }
-            activateByKeyword(value)
+        case .hidden, .bar:
+            // 工具条空态不接受输入：把打进来的字符弹回去（没有指令搜索了）。
+            if fromField { textToken += 1 }
         case .module(.screenshot):
             // 截图不接收输入：把刚打进来的字符弹回去。
             if fromField { textToken += 1 }
@@ -195,48 +194,20 @@ final class HUDRouter {
         }
     }
 
-    /// 程序化写入当前层级的文本（划词预填、关键词直达等）。
+    /// 程序化写入当前层级的文本（划词预填等）。
     func setText(_ value: String) {
         applyText(value, fromField: false)
         textToken += 1
     }
 
-    /// 关键词必须**全文命中**才激活；`=` 开头视为计算器表达式直接进入。
-    private func activateByKeyword(_ buffer: String) {
-        guard !buffer.isEmpty else { return }
-        if buffer.hasPrefix("=") {
-            enter(.calculator, seed: String(buffer.dropFirst()))
-            return
-        }
-        guard let table = settings?.keywordTable, let module = table[buffer] else { return }
-        enter(module, seed: nil)
-    }
-
-    /// 当前输入是否恰好命中某个关键词（用于工具条提示）。
-    func keywordMatch(_ buffer: String) -> ModuleID? {
-        guard !buffer.isEmpty, !buffer.hasPrefix("=") else { return nil }
-        return settings?.keywordTable[buffer]
-    }
-
-    /// 是否存在以当前输入为前缀的关键词（用于「需完整输入」的提示）。
-    func hasKeywordPrefix(_ buffer: String) -> Bool {
-        guard !buffer.isEmpty else { return false }
-        return settings?.keywordTable.keys.contains { $0.hasPrefix(buffer) } ?? false
-    }
-
     // MARK: 状态转移
 
+    /// 唤起：直接打开排序第一的功能。工具条空态只在按 Esc 返回时出现。
     func open() {
         dismissTask?.cancel()
         isDismissing = false
-        keywordBuffer = ""
-        // 设置里指定了默认功能就直接进去；否则停在工具条（Spotlight 式空态）。
-        if let module = settings?.defaultModule {
-            enter(module, seed: nil)
-        } else {
-            level = .bar
-            textToken += 1
-        }
+        let primary = settings?.primaryModule ?? ModuleID.allCases.first ?? .clipboard
+        enter(primary, seed: nil)
         showPanel()
     }
 
@@ -264,7 +235,6 @@ final class HUDRouter {
             controllers[previous]?.didLeave(router: self)
         }
         resetText(for: module, seed: seed)
-        keywordBuffer = ""
         level = .module(module)
         controllers[module]?.didEnter(router: self)
         requestFocus()
@@ -289,14 +259,13 @@ final class HUDRouter {
         if module.acceptsText, module != .calculator, !carried.isEmpty {
             applyText(carried, fromField: false)
         }
-        keywordBuffer = ""
         controllers[module]?.didEnter(router: self)
         requestFocus()
     }
 
-    /// 在四个功能间循环。未激活时正向取第一个、反向取最后一个。
+    /// 按排序后的顺序循环。未激活时正向取第一个、反向取最后一个。
     func cycle(by direction: Int) {
-        let all = ModuleID.allCases
+        let all = orderedModules
         guard !all.isEmpty else { return }
 
         switch level {
@@ -320,7 +289,6 @@ final class HUDRouter {
             return
         }
         controllers[module]?.didLeave(router: self)
-        keywordBuffer = ""
         level = .bar
         textToken += 1
         requestFocus()
@@ -444,8 +412,9 @@ final class HUDRouter {
                 }
                 return false
             case .command(let character):
-                if let index = Int(character), (1...ModuleID.allCases.count).contains(index) {
-                    switchTo(ModuleID.allCases[index - 1])
+                if let index = Int(character),
+                   orderedModules.indices.contains(index - 1) {
+                    switchTo(orderedModules[index - 1])
                     return true
                 }
                 return false
@@ -466,18 +435,16 @@ final class HUDRouter {
             cycle(by: -1)
             return true
         case .enter:
-            if keywordBuffer.isEmpty {
-                flashStatus("输入指令激活功能，或按 Tab 切换")
-            } else {
-                flashStatus("没有匹配的指令")
-            }
+            // 工具条空态没有输入内容，回车 = 回到第一个功能（与唤起时的落点一致）。
+            switchTo(orderedModules.first ?? .clipboard)
             return true
         case .escape:
             close()
             return true
         case .command(let character):
-            if let index = Int(character), (1...ModuleID.allCases.count).contains(index) {
-                switchTo(ModuleID.allCases[index - 1])
+            if let index = Int(character),
+               orderedModules.indices.contains(index - 1) {
+                switchTo(orderedModules[index - 1])
                 return true
             }
             return false

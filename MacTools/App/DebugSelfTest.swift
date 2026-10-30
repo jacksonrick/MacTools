@@ -31,10 +31,11 @@ enum DebugSelfTest {
 
         print("\n=== SELFTEST START ===")
 
-        // 「默认展示」是用户可配置项，会改变 open() 的落点。自检的主体断言都假设从工具条
-        // 开始，所以开场临时置空，结束前还原（13d 段会单独验证这个功能本身）。
-        let savedDefaultModule = environment.settings.defaultModule
-        environment.settings.defaultModule = nil
+        // 功能顺序是可配置的（用户可能拖过）。自检里的 Tab / ⌘N / 「第一个功能」断言
+        // 都基于默认顺序，开场归一到默认、结束前还原。
+        let savedOrder = environment.settings.moduleOrder
+        environment.settings.moduleOrder = SettingsStore.defaultOrder
+
 
         // 1. 唤起：从工具条开始。
         // 用户可能设了「默认展示」，唤起会直接进入某个模块；自检不依赖也不改动该设置，
@@ -66,32 +67,16 @@ enum DebugSelfTest {
         expect("⌘2 → module(screenshot)", router.handle(.command("2")) && router.level == .module(.screenshot))
         expect("Esc → bar", router.handle(.escape) && router.level == .bar)
 
-        // 4. 关键词必须全文命中
-        router.applyText("c", fromField: true)
-        await settle(0.05)
-        expect("前缀 c 不激活", router.level == .bar && router.keywordBuffer == "c")
-        router.applyText("cbx", fromField: true)
-        await settle(0.05)
-        expect("不完整关键词 cbx 不激活", router.level == .bar)
-        router.setText("")
+        // 4. 工具条空态不接受输入（指令搜索已下线）
         router.applyText("cb", fromField: true)
         await settle(0.05)
-        expect("关键词 cb → module(clipboard)", router.level == .module(.clipboard))
-        expect("关键词已清空", router.keywordBuffer.isEmpty)
-        _ = router.handle(.escape)
-        await settle(0.05)
+        expect("工具条空态不接受输入",
+               router.level == .bar && router.text.isEmpty)
 
-        router.applyText("tr", fromField: true)
-        await settle(0.05)
-        expect("关键词 tr → module(translation)", router.level == .module(.translation))
-        _ = router.handle(.escape)
-        await settle(0.05)
-
-        // 5. = 前缀直接进入计算器
-        router.applyText("=23*4", fromField: true)
-        await settle(0.05)
-        expect("=23*4 → module(calculator)", router.level == .module(.calculator))
-        expect("= 后内容作为表达式", router.calcExpression == "23*4")
+        // 5. 工具条回车 = 回到第一个功能
+        expect("bar 回车 → 第一个功能",
+               router.handle(.enter)
+               && router.level == .module(router.orderedModules.first ?? .clipboard))
         _ = router.handle(.escape)
         await settle(0.05)
 
@@ -144,7 +129,8 @@ enum DebugSelfTest {
         // 9. 重复唤起
         router.open()
         await settle()
-        expect("reopen → bar", router.level == .bar && panel.isVisible)
+        expect("reopen → 第一个功能",
+               router.level == .module(router.orderedModules.first ?? .clipboard) && panel.isVisible)
         _ = router.handle(.escape)
         await settle(0.4)
 
@@ -153,27 +139,23 @@ enum DebugSelfTest {
         await settle()
         panel.focusKeyField()
         await settle(0.1)
-        type("tr", into: panel)
+        type("ab", into: panel)
         await settle(0.15)
-        expect("键入 tr（经输入框）→ module(translation)", router.level == .module(.translation))
-        _ = router.handle(.escape)
-        await settle(0.1)
-
-        type("c", into: panel)
-        await settle(0.1)
-        expect("键入 c → keywordBuffer = c", router.keywordBuffer == "c")
+        expect("键入内容落到当前功能（剪贴板搜索）",
+               router.level == .module(.clipboard) && router.clipboardQuery == "ab")
         sendKey(51, into: panel)   // deleteBackward
         await settle(0.1)
-        expect("退格清空后停留在工具条", router.level == .bar && router.keywordBuffer.isEmpty)
+        expect("退格从当前功能里删字符", router.clipboardQuery == "a")
 
         _ = router.handle(.escape)
         await settle(0.4)
 
         // 11. 计算器：= 直达 + 实时求值
-        router.open()
-        router.applyText("=23*4", fromField: true)
+        router.open(at: .calculator)
+        await settle(0.1)
+        router.applyText("23*4", fromField: true)
         await settle(0.15)
-        expect("=23*4 → 92", environment.calculator.result?.value == "92")
+        expect("23*4 → 92", environment.calculator.result?.value == "92")
 
         _ = router.handle(.enter)
         await settle(0.35)
@@ -275,21 +257,24 @@ enum DebugSelfTest {
         _ = router.handle(.escape)
         await settle(0.3)
 
-        // 13d. 唤起时直接进默认功能
+        // 13d. 功能顺序：唤起进第一个、Tab/⌘N 按排序、拖动可改
         expect("直达热键映射正确",
                HotkeyManager.Action.clipboard.targetModule == .clipboard
                && HotkeyManager.Action.calculator.targetModule == .calculator
                && HotkeyManager.Action.toggleHUD.targetModule == nil)
-        let originalDefaultModule = environment.settings.defaultModule
-        environment.settings.defaultModule = .clipboard
+        let originalOrder = environment.settings.moduleOrder
+        environment.settings.moduleOrder = [.translation, .clipboard, .calculator, .screenshot]
         router.open()
         await settle(0.15)
-        expect("默认功能：唤起直接进剪贴板", router.currentModule == .clipboard)
-        environment.settings.defaultModule = nil
-        router.open()
-        await settle(0.15)
-        expect("默认功能置空：停在工具条", router.level == .bar)
-        environment.settings.defaultModule = originalDefaultModule
+        expect("唤起直接进排序第一", router.currentModule == .translation)
+        expect("Tab 按排序往后走", router.handle(.tab) && router.level == .module(.clipboard))
+        // ⌘N 在剪贴板里是「直取第 n 条」，所以要先回工具条再验排序语义。
+        _ = router.handle(.escape)
+        expect("⌘1 取排序第一", router.handle(.command("1")) && router.level == .module(.translation))
+        environment.settings.moveModule(.screenshot, to: .translation)
+        expect("拖动排序：截移到首位",
+               environment.settings.orderedModules.first == .screenshot)
+        environment.settings.moduleOrder = originalOrder
         _ = router.handle(.escape)
         await settle(0.3)
 
@@ -432,14 +417,14 @@ enum DebugSelfTest {
             expect("计算历史同库可读回",
                    CalculationHistory(database: tempDB).records.first?.expression == "9*9")
 
-            // 默认展示功能
-            tempSettings.defaultModule = .calculator
+            // 功能顺序（唤起默认打开第一个）
+            tempSettings.moduleOrder = [.calculator, .clipboard, .translation, .screenshot]
             tempSettings.flush()
-            expect("默认展示功能可持久化", SettingsStore(database: tempDB).defaultModule == .calculator)
-            let cleared = SettingsStore(database: tempDB)
-            cleared.defaultModule = nil
-            cleared.flush()
-            expect("默认展示功能可置空", SettingsStore(database: tempDB).defaultModule == nil)
+            let reloaded = SettingsStore(database: tempDB)
+            expect("功能顺序可持久化", reloaded.moduleOrder.first == .calculator)
+            // 旧数据里缺项时补齐，入口不会消失
+            expect("顺序缺项自动补齐", Set(reloaded.orderedModules) == Set(ModuleID.allCases))
+            expect("顺序无重复", reloaded.orderedModules.count == ModuleID.allCases.count)
 
             // 主动清空快捷键后，重启不能把默认值又补回来（值存的是显式 null）
             tempSettings.hotkeys[.screenshot] = nil
@@ -855,21 +840,13 @@ enum DebugSelfTest {
         }
         expect("应用内快捷键冲突被拒绝", conflictRejected)
 
-        // 关键词冲突检测
-        let savedKeywords = environment.settings.keywords
-        var conflictKeywords = savedKeywords
-        conflictKeywords[.clipboard] = ["tr"]
-        environment.settings.keywords = conflictKeywords
-        expect("关键词冲突可检测", environment.settings.keywordConflicts.contains("tr"))
-        environment.settings.keywords = savedKeywords
-        expect("关键词恢复后无冲突", environment.settings.keywordConflicts.isEmpty)
-
         // 23. 设置窗口打开时浮窗快捷键仍生效
         NSApp.activate()
         settingsWindow?.makeKey()
         router.open()
         await settle(0.4)
-        expect("设置窗口可见时浮窗仍可唤起", router.level == .bar)
+        expect("设置窗口可见时浮窗仍可唤起",
+               router.level == .module(router.orderedModules.first ?? .clipboard))
         expect("浮窗取得 key（设置窗口不抢焦点）", panel.isKeyWindow)
         _ = router.handle(.escape)
         await settle(0.4)
@@ -878,7 +855,7 @@ enum DebugSelfTest {
         // 24. 全键盘走查（不使用鼠标）
         router.open()
         await settle(0.25)
-        var walkthrough = router.level == .bar
+        var walkthrough = router.level == .module(.clipboard)
         walkthrough = walkthrough && router.handle(.command("1")) && router.level == .module(.clipboard)
         walkthrough = walkthrough && router.handle(.escape) && router.level == .bar
         walkthrough = walkthrough && router.handle(.tab) && router.level == .module(.clipboard)
@@ -932,8 +909,8 @@ enum DebugSelfTest {
         expect("屏幕录制状态查询无副作用",
                permissions.hasScreenRecording == CGPreflightScreenCaptureAccess())
 
-        // 还原用户的「默认展示」设置。必须在 exit 之前显式做 —— exit() 不会执行 defer。
-        environment.settings.defaultModule = savedDefaultModule
+        // 还原用户的功能顺序（exit 不执行 defer，必须在 exit 之前）。
+        environment.settings.moduleOrder = savedOrder
 
         // 汇总
         print("=== SELFTEST \(failures.isEmpty ? "PASSED" : "FAILED") (\(checks - failures.count)/\(checks)) ===")

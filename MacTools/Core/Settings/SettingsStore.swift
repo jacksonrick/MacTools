@@ -16,9 +16,8 @@ final class SettingsStore {
         static let maxClips = "clip.maxClips"
         static let displayCount = "clip.displayCount"
         static let maxClipBytes = "clip.maxClipBytes"
-        static let keywords = "hud.keywords"
         static let hotkeys = "hud.hotkeys"
-        static let defaultModule = "hud.defaultModule"
+        static let moduleOrder = "hud.moduleOrder"
         static let launchAtLogin = "general.launchAtLogin"
         static let menuBarIcon = "general.menuBarIcon"
         static let engine = "translation.engine"
@@ -33,12 +32,8 @@ final class SettingsStore {
         maxClipBytes: 10 * 1024...(1024 * 1024)
     )
 
-    static let defaultKeywords: [ModuleID: [String]] = [
-        .clipboard: ["cb", "clip"],
-        .screenshot: ["sc", "shot"],
-        .translation: ["tr", "fy"],
-        .calculator: ["="],
-    ]
+    /// 功能在浮窗里的默认顺序（= 声明顺序）。
+    static var defaultOrder: [ModuleID] { ModuleID.allCases }
 
     static let defaultShortcuts: [HotkeyManager.Action: HotkeyManager.Shortcut] = [
         .toggleHUD: .init(keyCode: 49, modifiers: HotkeyManager.carbonOption),          // ⌥Space
@@ -78,26 +73,15 @@ final class SettingsStore {
         }
     }
 
-    var keywords: [ModuleID: [String]] {
-        didSet { saveKeywords() }
+    /// 功能在浮窗工具条上的顺序，也是 Tab 循环与 ⌘1–N 的顺序。
+    /// 唤起时直接进入第一个。
+    var moduleOrder: [ModuleID] {
+        didSet { saveModuleOrder() }
     }
 
     var hotkeys: [HotkeyManager.Action: HotkeyManager.Shortcut] {
         didSet { saveHotkeys() }
     }
-
-    /// 唤起浮窗时直接激活的功能；`nil` = 只显示工具条（旧行为）。
-    var defaultModule: ModuleID? {
-        didSet {
-            persist(Key.defaultModule) { [database, defaultModule] in
-                database.setString(defaultModule?.rawValue, forKey: Key.defaultModule)
-            }
-        }
-    }
-
-    /// 可设为默认激活项的功能。截图不在其中：它的激活态只是一句「按 ↩ 开始截图」的提示，
-    /// 唤起后直接停在截图模块没有意义。
-    static let defaultModuleOptions: [ModuleID] = [.clipboard, .translation, .calculator]
 
     var launchAtLogin: Bool {
         didSet {
@@ -166,9 +150,8 @@ final class SettingsStore {
         let savedBytes = database.int(forKey: Key.maxClipBytes) ?? 100 * 1024
         maxClipBytes = min(max(savedBytes, Self.defaultsRange.maxClipBytes.lowerBound), Self.defaultsRange.maxClipBytes.upperBound)
 
-        keywords = Self.loadKeywords(from: database)
+        moduleOrder = Self.loadModuleOrder(from: database)
         hotkeys = Self.loadHotkeys(from: database)
-        defaultModule = database.string(forKey: Key.defaultModule).flatMap(ModuleID.init(rawValue:))
 
         launchAtLogin = database.bool(forKey: Key.launchAtLogin) ?? false
         menuBarIconMode = MenuBarIconMode(rawValue: database.string(forKey: Key.menuBarIcon) ?? "") ?? .symbol
@@ -181,38 +164,25 @@ final class SettingsStore {
 
     // MARK: - 派生值
 
-    /// 关键词 → 功能的反向查表（运行时字典查表，变更即时生效）。
-    var keywordTable: [String: ModuleID] {
-        var table: [String: ModuleID] = [:]
-        for module in ModuleID.allCases {
-            for keyword in keywords[module] ?? [] where !keyword.isEmpty {
-                table[keyword] = module
-            }
-        }
-        return table
+    /// 排序后的功能列表（保证非空：数据库被写坏时回落到默认顺序）。
+    var orderedModules: [ModuleID] {
+        moduleOrder.isEmpty ? Self.defaultOrder : moduleOrder
     }
 
-    func keywords(for module: ModuleID) -> [String] {
-        keywords[module] ?? []
+    /// 排序第一的功能 = 唤起时默认打开的功能。
+    var primaryModule: ModuleID {
+        orderedModules.first ?? .clipboard
     }
 
-    func setKeywords(_ list: [String], for module: ModuleID) {
-        keywords[module] = list
-    }
-
-    /// 关键词冲突：返回冲突的 (关键词, 涉及功能) 列表。
-    var keywordConflicts: [String] {
-        var owners: [String: Set<ModuleID>] = [:]
-        for module in ModuleID.allCases {
-            for keyword in keywords[module] ?? [] where !keyword.isEmpty {
-                owners[keyword, default: []].insert(module)
-            }
-        }
-        return owners.filter { $0.value.count > 1 }.keys.sorted()
-    }
-
-    func restoreDefaultKeywords() {
-        keywords = Self.defaultKeywords
+    /// 拖动排序：把 `source` 移到 `target` 所在的位置。
+    func moveModule(_ source: ModuleID, to target: ModuleID) {
+        guard source != target else { return }
+        var list = orderedModules
+        guard let from = list.firstIndex(of: source),
+              let to = list.firstIndex(of: target) else { return }
+        list.remove(at: from)
+        list.insert(source, at: to)
+        moduleOrder = list
     }
 
     // MARK: - 修正入口（UI 不走 setter 直接赋值，避免越界）
@@ -272,12 +242,10 @@ final class SettingsStore {
         for write in writes.values { write() }
     }
 
-    private func saveKeywords() {
-        let raw = keywords.reduce(into: [String: [String]]()) { partial, item in
-            partial[item.key.rawValue] = item.value
-        }
+    private func saveModuleOrder() {
+        let raw = moduleOrder.map(\.rawValue)
         guard let data = try? JSONEncoder().encode(raw) else { return }
-        persist(Key.keywords) { [database] in database.setData(data, forKey: Key.keywords) }
+        persist(Key.moduleOrder) { [database] in database.setData(data, forKey: Key.moduleOrder) }
     }
 
     private func saveHotkeys() {
@@ -291,21 +259,21 @@ final class SettingsStore {
         persist(Key.hotkeys) { [database] in database.setData(data, forKey: Key.hotkeys) }
     }
 
-    private static func loadKeywords(from database: AppDatabase) -> [ModuleID: [String]] {
-        guard let data = database.data(forKey: Key.keywords),
-              let raw = try? JSONDecoder().decode([String: [String]].self, from: data) else {
-            return defaultKeywords
+    private static func loadModuleOrder(from database: AppDatabase) -> [ModuleID] {
+        guard let data = database.data(forKey: Key.moduleOrder),
+              let raw = try? JSONDecoder().decode([String].self, from: data) else {
+            return defaultOrder
         }
-        var result: [ModuleID: [String]] = [:]
-        for (key, value) in raw {
-            if let module = ModuleID(rawValue: key) {
-                result[module] = value
-            }
+        var result: [ModuleID] = []
+        for item in raw {
+            guard let module = ModuleID(rawValue: item), !result.contains(module) else { continue }
+            result.append(module)
         }
-        for module in ModuleID.allCases where result[module] == nil {
-            result[module] = defaultKeywords[module]
+        // 新增的功能（旧版本存过的顺序里没有）按声明顺序补到末尾，避免入口消失。
+        for module in ModuleID.allCases where !result.contains(module) {
+            result.append(module)
         }
-        return result
+        return result.isEmpty ? defaultOrder : result
     }
 
     private static func loadHotkeys(from database: AppDatabase) -> [HotkeyManager.Action: HotkeyManager.Shortcut] {

@@ -17,7 +17,9 @@ struct SpotlightBarView: View {
     private let inputGap: CGFloat = 12
 
     private var inputWidth: CGFloat {
-        Self.width - (circleSize * 4 + gap * 3) - inputGap
+        // 按钮数量跟随设置里的功能排序（新增功能后不用再改这里）。
+        let count = CGFloat(max(router.orderedModules.count, 1))
+        return Self.width - (circleSize * count + gap * (count - 1)) - inputGap
     }
 
     var body: some View {
@@ -25,7 +27,7 @@ struct SpotlightBarView: View {
             inputCapsule
                 .frame(width: inputWidth)
             HStack(spacing: gap) {
-                ForEach(ModuleID.allCases) { module in
+                ForEach(router.orderedModules) { module in
                     circleButton(for: module)
                 }
             }
@@ -80,7 +82,7 @@ struct SpotlightBarView: View {
         if !router.text.isEmpty { return router.text }
         switch router.level {
         case .hidden, .bar:
-            return "输入指令"
+            return "Tab 或方向键切换功能"
         case .module(.clipboard):
             return "搜索剪贴板"
         case .module(.translation):
@@ -94,18 +96,11 @@ struct SpotlightBarView: View {
 
     @ViewBuilder
     private var trailingHint: some View {
-        // 未激活功能时的关键词反馈直接放在输入框右侧（状态行已收进卡片，栏位不再单独占一行）。
-        if case .bar = router.level, !router.keywordBuffer.isEmpty {
-            Text(router.hasKeywordPrefix(router.keywordBuffer) ? "请输入指令" : "无匹配")
-                .font(Typography.hint)
-                .foregroundStyle(Color.orange)
-        } else {
-            HStack(spacing: 4) {
-                KeyCap(text: "Tab")
-                Text("切换")
-                    .font(Typography.keyCap)
-                    .foregroundStyle(.tertiary)
-            }
+        HStack(spacing: 4) {
+            KeyCap(text: "Tab")
+            Text("切换")
+                .font(Typography.keyCap)
+                .foregroundStyle(.tertiary)
         }
     }
 
@@ -114,7 +109,6 @@ struct SpotlightBarView: View {
     @ViewBuilder
     private func circleButton(for module: ModuleID) -> some View {
         let active = router.currentModule == module
-        let keyword = settings.keywords(for: module).first ?? module.title
 
         Button {
             router.switchTo(module)
@@ -129,7 +123,7 @@ struct SpotlightBarView: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help("\(module.title)（\(keyword)）")
+        .help("\(module.title)（\(module.subtitle)）")
         .animation(Motion.resolve(Motion.settingSwitch, reduceMotion: reduceMotion), value: active)
     }
 

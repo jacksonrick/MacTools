@@ -20,7 +20,9 @@ enum LegacyImporter {
             SettingsStore.Key.maxClips,
             SettingsStore.Key.displayCount,
             SettingsStore.Key.maxClipBytes,
-            SettingsStore.Key.keywords,
+            // 指令（关键词）已下线，这里只保留键名：把旧 UserDefaults 里的残留一并搬走并清理，
+            // 免得旧配置永远赖在原地。新版本不再读取它。
+            "hud.keywords",
             SettingsStore.Key.hotkeys,
             SettingsStore.Key.launchAtLogin,
             SettingsStore.Key.menuBarIcon,

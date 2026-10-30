@@ -6,7 +6,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case general
     case clipboard
     case translation
-    case keywords
     case about
 
     var id: String { rawValue }
@@ -16,7 +15,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "通用"
         case .clipboard: "剪贴板"
         case .translation: "翻译"
-        case .keywords: "指令"
         case .about: "关于"
         }
     }
@@ -26,7 +24,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .general: "gearshape"
         case .clipboard: "doc.on.clipboard"
         case .translation: "character.bubble"
-        case .keywords: "text.cursor"
         case .about: "info.circle"
         }
     }
@@ -134,8 +131,6 @@ struct SettingsRootView: View {
             ClipboardSettingsView(environment: environment)
         case .translation:
             TranslationSettingsView(environment: environment)
-        case .keywords:
-            KeywordsSettingsView(environment: environment)
         case .about:
             AboutSettingsView()
         }
@@ -152,17 +147,17 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         Form {
-            Section("通用") {
-                Picker("默认展示", selection: defaultModuleBinding) {
-                    Text("仅工具条").tag(ModuleID?.none)
-                    ForEach(SettingsStore.defaultModuleOptions, id: \.self) { module in
-                        Text(module.title).tag(ModuleID?.some(module))
-                    }
-                }
-                Text("按 ⌥Space 唤起时直接停在选中的功能上，省掉一次 Tab。")
+            Section("功能顺序") {
+                ModuleOrderEditor(
+                    order: settings.orderedModules,
+                    onMove: { source, target in settings.moveModule(source, to: target) }
+                )
+                Text("拖动调整。工具条按此顺序排列，Tab 与 ⌘1–\(settings.orderedModules.count) 同序；⌥Space 唤起时直接打开第一个（当前「\(settings.primaryModule.title)」）。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
 
+            Section("启动") {
                 Toggle("登录时启动", isOn: Binding(
                     get: { settings.launchAtLogin },
                     set: { newValue in
@@ -233,13 +228,6 @@ struct GeneralSettingsView: View {
         .formStyle(.grouped)
     }
 
-    private var defaultModuleBinding: Binding<ModuleID?> {
-        Binding(
-            get: { settings.defaultModule },
-            set: { settings.defaultModule = $0 }
-        )
-    }
-
     private func binding(for action: HotkeyManager.Action) -> Binding<HotkeyManager.Shortcut?> {
         Binding(
             get: { settings.hotkeys[action] },
@@ -260,6 +248,76 @@ struct GeneralSettingsView: View {
         } else {
             Text("")
         }
+    }
+}
+
+/// 功能排序：每行可拖动，拖到某行即占据该行的位置。
+/// 用 `draggable` / `dropDestination` 自绘而不是 `List` + `onMove`：
+/// 通用页本身是 grouped Form，内嵌 List 会多出一层滚动与分隔线，样式也接不上。
+private struct ModuleOrderEditor: View {
+    let order: [ModuleID]
+    let onMove: (ModuleID, ModuleID) -> Void
+
+    var body: some View {
+        VStack(spacing: 5) {
+            ForEach(order, id: \.self) { module in
+                row(module)
+            }
+        }
+    }
+
+    private func row(_ module: ModuleID) -> some View {
+        let isPrimary = module == order.first
+
+        return HStack(spacing: 9) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.tertiary)
+
+            Image(systemName: module.symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 18, alignment: .center)
+
+            Text(module.title)
+                .font(.system(size: 13))
+
+            Text(module.subtitle)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+
+            Spacer(minLength: 0)
+
+            if isPrimary {
+                Text("默认")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .background {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .draggable(module.rawValue) {
+            Text(module.title)
+                .font(.system(size: 12))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)))
+        }
+        .dropDestination(for: String.self) { items, _ in
+            guard let raw = items.first,
+                  let source = ModuleID(rawValue: raw) else { return false }
+            onMove(source, module)
+            return true
+        }
+        .help("拖动调整位置")
     }
 }
 
@@ -514,131 +572,6 @@ private struct CredentialCard: View {
             for: engine
         )
         statusText = service.verificationStatus(for: engine).label
-    }
-}
-
-// MARK: - 关键词（指令）
-
-struct KeywordsSettingsView: View {
-    let environment: AppEnvironment
-    @State private var drafts: [ModuleID: String] = [:]
-    @State private var conflicts: Set<ModuleID> = []
-    @State private var message: String?
-
-    private var settings: SettingsStore { environment.settings }
-
-    var body: some View {
-        Form {
-            Section("指令") {
-                ForEach(ModuleID.allCases, id: \.self) { module in
-                    HStack(spacing: 10) {
-                        Text(module.title)
-                            .frame(width: 70, alignment: .leading)
-                        keywordField(module)
-                        Text(conflicts.contains(module) ? "冲突" : " ")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .frame(width: 34, alignment: .leading)
-                        Spacer(minLength: 0)
-                    }
-                }
-
-                Text("逗号分隔，1–8 字符，不含空格；指令变更即时生效。例如剪贴板填 `cb, clip`，在浮窗里输入 cb 直接进入剪贴板。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section {
-                HStack {
-                    Button("恢复默认") {
-                        settings.restoreDefaultKeywords()
-                        syncDrafts()
-                        conflicts = []
-                        message = "已恢复默认指令"
-                    }
-                    Spacer()
-                    if let message {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .onAppear { syncDrafts() }
-    }
-
-    /// 每个功能一行输入框：标签紧跟固定宽度的输入框，不跟着窗口两端对齐拉伸。
-    /// 占位提示自绘而不是用 `prompt:`——grouped Form 里 prompt 有可能被当成行标签画到框外。
-    private func keywordField(_ module: ModuleID) -> some View {
-        let hint = SettingsStore.defaultKeywords[module]?.joined(separator: ", ") ?? ""
-        let text = binding(for: module)
-        return TextField("", text: text)
-            .labelsHidden()
-            .textFieldStyle(.roundedBorder)
-            .frame(width: 240)
-            .overlay(alignment: .leading) {
-                if text.wrappedValue.isEmpty {
-                    Text(hint)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, 6)
-                        .allowsHitTesting(false)
-                }
-            }
-            .onSubmit { commit(module: module, raw: text.wrappedValue) }
-    }
-
-    private func binding(for module: ModuleID) -> Binding<String> {
-        Binding(
-            get: { drafts[module] ?? settings.keywords(for: module).joined(separator: ", ") },
-            set: { newValue in
-                drafts[module] = newValue
-                commit(module: module, raw: newValue)
-            }
-        )
-    }
-
-    private func commit(module: ModuleID, raw: String) {
-        let parsed = raw
-            .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == " " })
-            .map { String($0).trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-
-        guard parsed.allSatisfy({ $0.count >= 1 && $0.count <= 8 && !$0.contains(" ") }) else {
-            conflicts.insert(module)
-            message = "指令长度需为 1–8 字符且不含空格"
-            return
-        }
-
-        var candidate = settings.keywords
-        candidate[module] = parsed
-
-        // 冲突检测：同一关键词被多个功能占用
-        var owners: [String: Set<ModuleID>] = [:]
-        for (owner, list) in candidate {
-            for keyword in list {
-                owners[keyword, default: []].insert(owner)
-            }
-        }
-        let duplicated = owners.filter { $0.value.count > 1 }
-        if duplicated.isEmpty {
-            settings.keywords = candidate
-            conflicts.remove(module)
-            message = nil
-        } else {
-            conflicts = Set(duplicated.values.flatMap { $0 })
-            message = "指令冲突：\(duplicated.keys.sorted().joined(separator: "、"))"
-        }
-    }
-
-    private func syncDrafts() {
-        var next: [ModuleID: String] = [:]
-        for module in ModuleID.allCases {
-            next[module] = settings.keywords(for: module).joined(separator: ", ")
-        }
-        drafts = next
     }
 }
 

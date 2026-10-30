@@ -8,7 +8,7 @@ import AppKit
 ///  MACTOOLS_DEBUG_SOLID=1 ./MacTools`
 ///
 /// `MACTOOLS_DEBUG_SNAPSHOT_STATE=settings` 抓的是设置窗口，可用 `…_PAGE` 指定选中页
-/// （general / clipboard / translation / keywords / about）。
+/// （general / clipboard / translation / about）。
 ///
 /// 说明：Liquid Glass 由窗口服务器合成，位图里会是透明的；配合 `MACTOOLS_DEBUG_SOLID=1`
 /// 把材质降级成实体后再抓图，几何/字号/间距与真实一致，仅材质不同。
