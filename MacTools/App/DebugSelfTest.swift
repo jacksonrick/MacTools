@@ -303,17 +303,34 @@ enum DebugSelfTest {
             let nestedPretty = try JSONFormatter.pretty(nested)
             let blocks = JSONFormatter.foldBlocks(nestedPretty)
             expect("识别可折叠块", blocks.count == 2)
-            let collapsed = JSONFormatter.collapse(nestedPretty, blocks: [blocks[0]])
-            expect("折叠后用省略号占位", collapsed.contains("…"))
+            // 只折叠内层那个对象：外层的键仍在，内层的字段被藏起来
+            let inner = blocks[0]
+            let folded = JSONFormatter.layout(
+                nestedPretty,
+                blocks: blocks,
+                collapsedStarts: [inner.startLine]
+            )
+            expect("折叠后用省略号占位", folded.text.contains("…"))
+            expect("折叠只影响该块",
+                   !folded.text.contains("\"b\": 1")
+                   && !folded.text.contains("\"c\": 2")
+                   && folded.text.contains("\"a\": {"))
             expect("折叠后行数变少",
-                   collapsed.split(separator: "\n").count < nestedPretty.split(separator: "\n").count)
+                   folded.lines.count < nestedPretty.split(separator: "\n").count)
+            let innerDisplay = folded.rawLines.firstIndex(of: inner.startLine) ?? -1
+            expect("折叠块首行有三角", folded.foldStates[innerDisplay] == true)
+            expect("同级块首行也有三角（未折叠）",
+                   folded.foldStates.values.contains(false))
+            expect("非块首行没有三角",
+                   folded.foldStates.count == blocks.count)
+            expect("隐藏行数只算该块", folded.hiddenLineCount == inner.hiddenLineCount)
             expect("不折叠时原样返回",
-                   JSONFormatter.collapse(nestedPretty, blocks: []) == nestedPretty)
+                   JSONFormatter.layout(nestedPretty, collapsedStarts: []).text == nestedPretty)
         } catch {
             expect("JSON 格式化不应抛错：\(error)", false)
         }
 
-        // 13f. JSON 控制器：回车格式化、一键折叠、离开即清空
+        // 13f. JSON 控制器：回车格式化、按块折叠、离开即清空
         router.open(at: .json)
         await settle(0.12)
         expect("JSON 进入时为空",
@@ -326,11 +343,23 @@ enum DebugSelfTest {
                && environment.json.formatted.contains("\n  \"a\": {"))
         expect("JSON 可以折叠", !environment.json.foldBlocks.isEmpty)
         let unfolded = environment.json.displayText
-        environment.json.toggleFoldAll()
-        expect("一键折叠让文本变短", environment.json.displayText.count < unfolded.count)
+        // 走 UI 的路径：拿到块首所在的显示行，再当成「点了这行行号」
+        if let block = environment.json.foldBlocks.last,
+           let displayLine = environment.json.layout.rawLines.firstIndex(of: block.startLine) {
+            environment.json.toggleFold(atDisplayLine: displayLine)
+        }
+        expect("点行号只折叠该块", environment.json.displayText.count < unfolded.count)
         expect("折叠后状态备注隐藏行数", environment.json.hiddenLineCount > 0)
-        environment.json.toggleFoldAll()
-        expect("再按一次展开还原", environment.json.displayText == unfolded)
+        expect("折叠记在块首行上",
+               environment.json.collapsedStarts.count == 1
+               && environment.json.collapsedStarts.contains(environment.json.foldBlocks.last?.startLine ?? -1))
+        if let block = environment.json.foldBlocks.last {
+            environment.json.toggleFold(rawLine: block.startLine)
+        }
+        expect("再点一次展开还原", environment.json.displayText == unfolded)
+        // 非块首行（某个字段行）不响应
+        environment.json.toggleFold(rawLine: 2)
+        expect("非块首行点不动", environment.json.collapsedStarts.isEmpty)
         _ = router.handle(.escape)
         await settle(0.2)
         expect("离开 JSON 即清空", environment.json.formatted.isEmpty && environment.json.phase == .input)
@@ -340,11 +369,16 @@ enum DebugSelfTest {
         await settle(0.1)
         router.setText("{\"a\":{\"b\":1,\"c\":2}}")
         _ = router.handle(.enter)
-        environment.json.toggleFoldAll()
-        let hadFolds = !environment.json.collapsedBlocks.isEmpty
+        if let block = environment.json.foldBlocks.first {
+            environment.json.toggleFold(rawLine: block.startLine)
+        }
+        let hadFolds = !environment.json.collapsedStarts.isEmpty
         environment.json.beginEditing()
-        expect("进编辑态先展开折叠", hadFolds && environment.json.collapsedBlocks.isEmpty)
-        expect("进编辑态后不可再折叠", !environment.json.canFold)
+        expect("进编辑态先展开折叠", hadFolds && environment.json.collapsedStarts.isEmpty)
+        if let block = environment.json.foldBlocks.first {
+            environment.json.toggleFold(rawLine: block.startLine)
+        }
+        expect("进编辑态后不再响应折叠", environment.json.collapsedStarts.isEmpty)
         environment.json.updateEditedText("{\"a\":1}")
         expect("编辑内容回写结果", environment.json.formatted == "{\"a\":1}")
         environment.json.commitEdit()
@@ -354,6 +388,54 @@ enum DebugSelfTest {
         environment.json.commitEdit()
         expect("非法内容只提示不丢弃",
                environment.json.errorMessage != nil && environment.json.formatted == "{\"a\":")
+        _ = router.handle(.escape)
+        await settle(0.2)
+
+        // 13h. 行号栏点击：走真实 mouseDown 的命中路径（坐标换算最容易出错的地方）
+        router.open(at: .json)
+        await settle(0.15)
+        router.setText("{\"a\":{\"b\":1,\"c\":2}}")
+        _ = router.handle(.enter)
+        await settle(0.3)
+        if let ruler = findRuler(in: panel.contentView),
+           let y = ruler.debugLineCenterY(1) {
+            // 第 1 显示行 = `"a": {`，正是内层块首
+            func clickRuler(at y: CGFloat) {
+                let point = ruler.convert(NSPoint(x: 12, y: y), to: nil)
+                guard let event = NSEvent.mouseEvent(
+                    with: .leftMouseDown,
+                    location: point,
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: panel.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                ) else { return }
+                ruler.mouseDown(with: event)
+            }
+
+            clickRuler(at: y)
+            await settle(0.2)
+            let target = environment.json.foldBlocks.first?.startLine ?? -1
+            expect("点行号栏折叠该块",
+                   environment.json.collapsedStarts.count == 1
+                   && environment.json.collapsedStarts.contains(target))
+
+            clickRuler(at: y)
+            await settle(0.2)
+            expect("再点同一行展开", environment.json.collapsedStarts.isEmpty)
+
+            // 点不可折叠的行（第 2 行是字段）不该有任何变化
+            if let fieldY = ruler.debugLineCenterY(2) {
+                clickRuler(at: fieldY)
+                await settle(0.15)
+                expect("点字段行不折叠", environment.json.collapsedStarts.isEmpty)
+            }
+        } else {
+            expect("能在面板里找到行号栏", false)
+        }
         _ = router.handle(.escape)
         await settle(0.2)
 
@@ -1001,6 +1083,16 @@ enum DebugSelfTest {
 
     private static func settle(_ seconds: Double = 0.35) async {
         try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+    }
+
+    /// 在视图树里找 JSON 代码区的行号栏（自检要点它的折叠三角）。
+    private static func findRuler(in view: NSView?) -> LineNumberRulerView? {
+        guard let view else { return nil }
+        if let ruler = view as? LineNumberRulerView { return ruler }
+        for subview in view.subviews {
+            if let found = findRuler(in: subview) { return found }
+        }
+        return nil
     }
 
     private static func describe(_ kind: CodeSignatureKind) -> String {

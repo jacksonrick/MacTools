@@ -32,13 +32,6 @@ struct JSONModuleView: View {
             actionButton("复制", symbol: "doc.on.doc", enabled: !controller.formatted.isEmpty) {
                 controller.copyToPasteboard()
             }
-            actionButton(
-                controller.isAllCollapsed ? "展开" : "折叠",
-                symbol: controller.isAllCollapsed ? "chevron.down.square" : "chevron.up.square",
-                enabled: controller.canFold
-            ) {
-                controller.toggleFoldAll()
-            }
 
             Spacer(minLength: 0)
 
@@ -90,12 +83,14 @@ struct JSONModuleView: View {
             CodeTextView(
                 text: controller.displayText,
                 isEditable: controller.isEditing,
+                foldStates: controller.foldStates,
                 onChange: { controller.updateEditedText($0) },
                 onRequestEdit: { controller.beginEditing() },
                 onEscape: {
                     controller.commitEdit()
                     router.requestFocus()
-                }
+                },
+                onToggleFold: { controller.toggleFold(atDisplayLine: $0) }
             )
             .background {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -118,7 +113,7 @@ struct JSONModuleView: View {
             Text("粘贴 JSON 后按 ↩ 格式化")
                 .font(Typography.hint)
                 .foregroundStyle(.secondary)
-            Text("自动去掉多余转义、2 空格缩进；⌘M 压缩，⌘K 折叠")
+            Text("自动去掉多余转义、2 空格缩进；⌘M 压成一行")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
         }
@@ -149,6 +144,6 @@ struct JSONModuleView: View {
         if controller.formatted.isEmpty {
             return "在输入框粘贴原文后按 ↩"
         }
-        return "↩ 重新格式化 · ⌘M 压缩 · ⌘C 复制 · ⌘K 折叠 · 双击编辑"
+        return "↩ 重新格式化 · ⌘M 压缩 · ⌘C 复制 · 点行号折叠 · 双击编辑"
     }
 }

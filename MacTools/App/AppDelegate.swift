@@ -74,14 +74,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case "calculator": environment.router.open(at: .calculator, seed: "23*4")
                 case "json", "json-collapsed", "json-edit":
                     // 抓 JSON 版式用：塞一段嵌套对象，回车格式化；
-                    // `json-collapsed` 额外点一次「折叠」看占位效果。
+                    // `json-collapsed` 额外折叠第一个块（等价于点行号栏的三角）。
                     environment.router.open(at: .json)
                     environment.router.setText(
                         "{\"name\":\"MacTools\",\"version\":\"1.0.0\",\"tags\":[\"macos\",\"swift\",\"utility\"],\"nested\":{\"deep\":{\"value\":42,\"enabled\":true}},\"count\":1234,\"ratio\":0.85}"
                     )
                     _ = environment.json.handle(.enter, router: environment.router)
-                    if state == "json-collapsed" {
-                        environment.json.toggleFoldAll()
+                    if state == "json-collapsed", let block = environment.json.foldBlocks.first {
+                        environment.json.toggleFold(rawLine: block.startLine)
                     } else if state == "json-edit" {
                         environment.json.beginEditing()
                     }

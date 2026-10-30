@@ -286,8 +286,28 @@ enum JSONFormatter {
         var hiddenLineCount: Int { max(endLine - startLine - 1, 0) }
     }
 
+    /// 折叠后的渲染版式：显示行、行号映射、每行的折叠状态。
+    ///
+    /// 折叠不是就地删除字符，而是「重建一份显示文本」——所以折叠态一律只读。
+    /// 行号栏要靠 `rawLines` / `foldStates` 知道哪一行有三角、点了切哪一块。
+    struct FoldLayout {
+        /// 显示文本按行切开
+        let lines: [String]
+        /// 显示行索引（0-based）→ 是否已折叠。只有可折叠的行才有键。
+        let foldStates: [Int: Bool]
+        /// 显示行索引 → 原文行号（0-based）。占位行归所属块的起始行。
+        let rawLines: [Int]
+        /// 被省略的总行数（嵌套块不重复计入）。
+        let hiddenLineCount: Int
+
+        var text: String { lines.joined(separator: "\n") }
+
+        static let empty = FoldLayout(lines: [], foldStates: [:], rawLines: [], hiddenLineCount: 0)
+    }
+
     /// 找出格式化文本里所有「跨 3 行以上」的 `{}` / `[]` 块。
     /// 只跨一两行的块折叠后几乎省不下空间，反而增加跳转噪音，直接不列出。
+    /// 这也天然保证「只有 `{` / `[` 所在的行才可能出现折叠三角」。
     static func foldBlocks(_ text: String) -> [FoldBlock] {
         let chars = Array(text)
         var stack: [Int] = []      // 未闭合括号所在行
@@ -328,33 +348,61 @@ enum JSONFormatter {
         return blocks
     }
 
-    /// 按已折叠的块生成显示文本：块的中间行替换成一行 `…`，首尾行保留。
-    /// 嵌套块若外层已折叠，内层不再处理（已经看不见了）。
-    static func collapse(_ text: String, blocks: Set<FoldBlock>) -> String {
-        guard !blocks.isEmpty else { return text }
+    /// 按「已折叠块的起始行号」生成渲染版式。
+    static func layout(_ text: String, collapsedStarts: Set<Int>) -> FoldLayout {
+        layout(text, blocks: foldBlocks(text), collapsedStarts: collapsedStarts)
+    }
+
+    /// 同上，块已算好时直接传入，省一次全量扫描。
+    static func layout(
+        _ text: String,
+        blocks: [FoldBlock],
+        collapsedStarts: Set<Int>
+    ) -> FoldLayout {
+        guard !text.isEmpty else { return .empty }
         let lines = text.components(separatedBy: "\n")
 
-        // 起点 → 终点，同一位置只取最外层（终点最大的那个）。
-        var endByStart: [Int: Int] = [:]
-        for block in blocks {
-            endByStart[block.startLine] = max(endByStart[block.startLine] ?? 0, block.endLine)
+        // 起点行 → 块。同一行不可能有两个开括号（格式化后一行的第一个括号就是块首）。
+        var blockByStart: [Int: FoldBlock] = [:]
+        for block in blocks where block.startLine < lines.count && block.endLine < lines.count {
+            blockByStart[block.startLine] = block
         }
 
-        var out: [String] = []
-        out.reserveCapacity(lines.count)
+        var outLines: [String] = []
+        var rawLines: [Int] = []
+        var foldStates: [Int: Bool] = [:]
+        var hidden = 0
+
+        outLines.reserveCapacity(lines.count)
+        rawLines.reserveCapacity(lines.count)
+
         var index = 0
         while index < lines.count {
-            guard let end = endByStart[index], end < lines.count else {
-                out.append(lines[index])
-                index += 1
-                continue
+            outLines.append(lines[index])
+            rawLines.append(index)
+
+            if let block = blockByStart[index] {
+                let displayIndex = outLines.count - 1
+                if collapsedStarts.contains(index) {
+                    foldStates[displayIndex] = true
+                    // 占位行缩进比块首多一级，视觉上表明「这里藏着东西」
+                    outLines.append(leadingSpaces(lines[index]) + "  …")
+                    rawLines.append(index)
+                    hidden += block.endLine - index - 1
+                    index = block.endLine + 1
+                    continue
+                }
+                foldStates[displayIndex] = false
             }
-            out.append(lines[index])
-            let indent = leadingSpaces(lines[index]) + "  "
-            out.append(indent + "…")
-            index = end
+            index += 1
         }
-        return out.joined(separator: "\n")
+
+        return FoldLayout(
+            lines: outLines,
+            foldStates: foldStates,
+            rawLines: rawLines,
+            hiddenLineCount: hidden
+        )
     }
 
     private static func leadingSpaces(_ line: String) -> String {

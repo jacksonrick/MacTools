@@ -1,21 +1,27 @@
 import AppKit
 import SwiftUI
 
-/// 只读/可编辑的 JSON 代码视图：语法高亮 + 左侧行号 + 折叠显示。
+/// 只读/可编辑的 JSON 代码视图：语法高亮 + 左侧行号 + 行号栏折叠。
 ///
-/// 折叠不是「真的删掉字符」，而是由 `JSONController.displayText` 先把不可见的中间行
+/// 折叠不是「真的删掉字符」，而是由 `JSONController.displayText` 先把块内行
 /// 换成一行 `…` 再交给这里渲染——所以折叠态一律只读。要编辑必须先展开，
 /// 否则光标会落进看不见的行里，那是所有自研代码编辑器的老坑。
+///
+/// 折叠入口在行号栏：只有 `{` / `[` 所在的行会画出三角，点它只收起这一个块。
 struct CodeTextView: NSViewRepresentable {
 
     let text: String
     let isEditable: Bool
+    /// 显示行索引 → 是否已折叠（只有可折叠的行才有键）。
+    let foldStates: [Int: Bool]
     /// 编辑过程中回传全文（不含折叠）。
     let onChange: (String) -> Void
     /// 只读态双击：请求进入编辑。
     let onRequestEdit: () -> Void
     /// 编辑态按 Esc：提交并退出编辑（把焦点还给浮窗输入框）。
     let onEscape: () -> Void
+    /// 点了行号栏上的折叠三角，参数是显示行索引。
+    let onToggleFold: (Int) -> Void
 
     private let fontSize: CGFloat = 12.5
 
@@ -59,6 +65,8 @@ struct CodeTextView: NSViewRepresentable {
         scrollView.scrollerStyle = .overlay
 
         let ruler = LineNumberRulerView(textView: textView, fontSize: fontSize)
+        ruler.foldStates = foldStates
+        ruler.onToggleFold = onToggleFold
         scrollView.verticalRulerView = ruler
         scrollView.hasVerticalRuler = true
         scrollView.rulersVisible = true
@@ -73,15 +81,26 @@ struct CodeTextView: NSViewRepresentable {
         context.coordinator.onChange = onChange
         context.coordinator.onRequestEdit = onRequestEdit
         context.coordinator.onEscape = onEscape
+        context.coordinator.onToggleFold = onToggleFold
         if let textView = context.coordinator.textView {
             textView.onDoubleClick = onRequestEdit
             textView.onEscape = onEscape
+        }
+        if let ruler = scrollView.verticalRulerView as? LineNumberRulerView {
+            ruler.foldStates = foldStates
+            ruler.onToggleFold = onToggleFold
+            ruler.needsDisplay = true
         }
         context.coordinator.apply(text: text, isEditable: isEditable, fontSize: fontSize)
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onChange: onChange, onRequestEdit: onRequestEdit, onEscape: onEscape)
+        Coordinator(
+            onChange: onChange,
+            onRequestEdit: onRequestEdit,
+            onEscape: onEscape,
+            onToggleFold: onToggleFold
+        )
     }
 
     @MainActor
@@ -89,6 +108,7 @@ struct CodeTextView: NSViewRepresentable {
         var onChange: (String) -> Void
         var onRequestEdit: () -> Void
         var onEscape: () -> Void
+        var onToggleFold: (Int) -> Void
         weak var textView: JSONTextView?
         /// 上一次的编辑态，用来只在「进入编辑」那一下抢焦点。
         private var wasEditable = false
@@ -100,11 +120,13 @@ struct CodeTextView: NSViewRepresentable {
         init(
             onChange: @escaping (String) -> Void,
             onRequestEdit: @escaping () -> Void,
-            onEscape: @escaping () -> Void
+            onEscape: @escaping () -> Void,
+            onToggleFold: @escaping (Int) -> Void
         ) {
             self.onChange = onChange
             self.onRequestEdit = onRequestEdit
             self.onEscape = onEscape
+            self.onToggleFold = onToggleFold
         }
 
         func apply(text: String, isEditable: Bool, fontSize: CGFloat) {
@@ -139,6 +161,8 @@ struct CodeTextView: NSViewRepresentable {
 
             textView.typingAttributes = JSONHighlighter.baseAttributes(fontSize: fontSize)
             textView.needsDisplay = true
+            // 行号栏的内容（行号、折叠三角）跟着文本变化，得显式让它重画
+            textView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         }
 
         func textDidChange(_ notification: Notification) {
@@ -184,20 +208,31 @@ final class JSONTextView: NSTextView {
     }
 }
 
-// MARK: - 行号
+// MARK: - 行号与折叠
 
 /// 左侧行号列。行号从 `layoutManager` 的可见行片段推算，只画可见范围。
+///
+/// 折叠入口也在这里：可折叠行的左侧画一个三角（展开 ▾ / 折叠 ▸），
+/// 点这行的行号区域即切换。三角画在行号左边，不额外占正文宽度。
 final class LineNumberRulerView: NSRulerView {
 
     private let fontSize: CGFloat
     /// 行号数字本身的宽度上限，影响右侧留白。
     private let digitsPadding: CGFloat = 12
+    /// 行号栏宽度：容纳 4 位行号 + 左侧三角。
+    private let rulerWidth: CGFloat = 50
+    /// 三角区宽度（从左侧起算），点击落在这里面才算点折叠。
+    private let foldHotZone: CGFloat = 18
+
+    /// 显示行索引（0-based）→ 是否已折叠。只有可折叠的行才有键。
+    var foldStates: [Int: Bool] = [:]
+    var onToggleFold: ((Int) -> Void)?
 
     init(textView: NSTextView, fontSize: CGFloat) {
         self.fontSize = fontSize
         super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
         self.clientView = textView
-        self.ruleThickness = 44
+        self.ruleThickness = rulerWidth
     }
 
     @available(*, unavailable)
@@ -262,12 +297,118 @@ final class LineNumberRulerView: NSRulerView {
             )
             if drawRect.maxY > 0, drawRect.minY < bounds.height {
                 label.draw(in: drawRect, withAttributes: numberAttributes)
+
+                if let collapsed = foldStates[lineNumber - 1] {
+                    drawFoldArrow(
+                        collapsed: collapsed,
+                        centerY: y + lineRect.height / 2
+                    )
+                }
             }
 
             if lineGlyphRange.length == 0 { break }
             glyphIndex = NSMaxRange(lineGlyphRange)
             lineNumber += 1
         }
+    }
+
+    /// 小三角：展开态朝下（▾），折叠态朝右（▸）。
+    /// 行号栏是 flipped 视图，y 向下增长，所以「朝下」= 顶点在 maxY。
+    private func drawFoldArrow(collapsed: Bool, centerY: CGFloat) {
+        let side: CGFloat = 8
+        let box = NSRect(
+            x: foldHotZone - side - 3,
+            y: centerY - side / 2,
+            width: side,
+            height: side
+        )
+        let path = NSBezierPath()
+        if collapsed {
+            path.move(to: NSPoint(x: box.minX + 1.5, y: box.minY))
+            path.line(to: NSPoint(x: box.maxX, y: box.midY))
+            path.line(to: NSPoint(x: box.minX + 1.5, y: box.maxY))
+        } else {
+            path.move(to: NSPoint(x: box.minX, y: box.minY + 2))
+            path.line(to: NSPoint(x: box.maxX, y: box.minY + 2))
+            path.line(to: NSPoint(x: box.midX, y: box.maxY - 1))
+        }
+        path.close()
+        NSColor.secondaryLabelColor.withAlphaComponent(0.7).setFill()
+        path.fill()
+    }
+
+    // MARK: 点击折叠
+
+    override func mouseDown(with event: NSEvent) {
+        guard let line = foldLine(at: event) else {
+            super.mouseDown(with: event)
+            return
+        }
+        onToggleFold?(line)
+    }
+
+    /// 点击位置落在哪一显示行；不是可折叠行就返回 nil，交回默认处理。
+    /// 行号栏本身没有别的用途（不选行、不拖拽），所以整条都能点，不必瞄准三角。
+    private func foldLine(at event: NSEvent) -> Int? {
+        guard let textView = clientView as? NSTextView,
+              let layoutManager = textView.layoutManager,
+              let container = textView.textContainer,
+              let scrollView else { return nil }
+
+        let point = convert(event.locationInWindow, from: nil)
+        let visibleRect = scrollView.contentView.bounds
+        let y = point.y + visibleRect.minY - textView.textContainerInset.height
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(
+            for: NSPoint(x: 0, y: y),
+            in: container,
+            fractionOfDistanceThroughGlyph: &fraction
+        )
+        let characterIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        let line = lineIndex(forCharacter: characterIndex, in: textView.string)
+
+        guard foldStates[line] != nil else { return nil }
+        return line
+    }
+
+    #if DEBUG
+    /// 自检用：第 `displayLine` 行（0-based）在行号栏里的中心 y。
+    func debugLineCenterY(_ displayLine: Int) -> CGFloat? {
+        guard let textView = clientView as? NSTextView,
+              let layoutManager = textView.layoutManager,
+              let scrollView else { return nil }
+        let ns = textView.string as NSString
+        guard ns.length > 0 else { return nil }
+
+        var index = 0
+        var line = 0
+        while line < displayLine {
+            let next = NSMaxRange(ns.lineRange(for: NSRange(location: index, length: 0)))
+            guard next > index else { return nil }
+            index = next
+            line += 1
+        }
+        let glyph = layoutManager.glyphIndexForCharacter(at: min(index, ns.length - 1))
+        let rect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return rect.midY + textView.textContainerInset.height - scrollView.contentView.bounds.minY
+    }
+    #endif
+
+    /// 某个字符落在第几行（0-based）。
+    private func lineIndex(forCharacter index: Int, in text: String) -> Int {
+        let ns = text as NSString
+        let limit = min(index, ns.length)
+        guard limit > 0 else { return 0 }
+
+        var line = 0
+        var cursor = 0
+        while cursor < limit {
+            let next = NSMaxRange(ns.lineRange(for: NSRange(location: cursor, length: 0)))
+            if next <= cursor { break }
+            line += 1
+            cursor = next
+        }
+        return line
     }
 }
 
