@@ -86,10 +86,10 @@ extension ModuleControlling {
 /// 顶层状态机：工具条（未激活）→ 功能（已激活）。
 ///
 /// 交互模型参考 Spotlight：一个输入框 + 四个圆形功能按钮。
-/// - Tab / ⇧Tab 在四个功能间循环，未激活时按下即激活第一个（或最后一个）
+/// - Tab / ⇧Tab 在功能间循环，未激活时按下即激活第一个（或最后一个）；
+///   方向键一律留给输入框（移动光标），功能内的 ↑↓ 由各控制器自行接管
 /// - 输入框内容随激活功能改变语义（搜索 / 翻译 / 求值），切换功能时文本随行；
 ///   唯一例外是计算器——切进去一律从空开始（自然语言求不出值，留着更像是 bug）
-/// - 未激活状态输入关键词（全文命中）即直接激活对应功能
 @Observable
 @MainActor
 final class HUDRouter {
@@ -138,7 +138,7 @@ final class HUDRouter {
         return nil
     }
 
-    /// 工具条上的功能顺序（来自设置）。Tab、方向键、⌘1–N 都按它计算。
+    /// 工具条上的功能顺序（来自设置）。Tab、⌘1–N 都按它计算。
     var orderedModules: [ModuleID] {
         settings?.orderedModules ?? ModuleID.allCases
     }
@@ -439,12 +439,15 @@ final class HUDRouter {
 
     private func handleInBar(_ key: HUDKey) -> Bool {
         switch key {
-        case .tab, .arrowRight, .arrowDown:
+        case .tab:
             cycle(by: 1)
             return true
-        case .shiftTab, .arrowLeft, .arrowUp:
+        case .shiftTab:
             cycle(by: -1)
             return true
+        case .arrowLeft, .arrowRight, .arrowUp, .arrowDown:
+            // 方向键交给输入框自己（移动光标）；切换功能只认 Tab。
+            return false
         case .enter:
             // 工具条空态没有输入内容，回车 = 回到第一个功能（与唤起时的落点一致）。
             switchTo(orderedModules.first ?? .clipboard)

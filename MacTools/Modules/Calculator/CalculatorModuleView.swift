@@ -159,23 +159,3 @@ struct CalculatorModuleView: View {
         }
     }
 }
-
-/// 隐形输入框没有可见光标，这里补一个。
-struct BlinkingCaret: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.forceSolidSurfaces) private var forceSolid
-    @State private var visible = true
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 1, style: .continuous)
-            .fill(Color.accentColor)
-            .frame(width: 2, height: 20)
-            .opacity(visible || forceSolid ? 1 : 0)
-            .onAppear {
-                guard !reduceMotion, !forceSolid else { return }
-                withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) {
-                    visible = false
-                }
-            }
-    }
-}

@@ -60,8 +60,18 @@ enum DebugSelfTest {
         expect("Tab 回绕 → clipboard", router.handle(.tab) && router.level == .module(.clipboard))
         expect("⇧Tab → json", router.handle(.shiftTab) && router.level == .module(.json))
         expect("Esc → bar", router.handle(.escape) && router.level == .bar)
-        expect("bar 中 → → clipboard", router.handle(.arrowRight) && router.level == .module(.clipboard))
-        expect("bar 中 ← → 回绕 json", { _ = router.handle(.escape); return router.handle(.arrowLeft) }() && router.level == .module(.json))
+        expect("bar 中 Tab → clipboard", router.handle(.tab) && router.level == .module(.clipboard))
+        expect("bar 中 ⇧Tab → 回绕 json",
+               { _ = router.handle(.escape); return router.handle(.shiftTab) }()
+               && router.level == .module(.json))
+        _ = router.handle(.escape)
+        // 方向键不再是切功能的入口：它们全留给输入框移动光标
+        expect("bar 中方向键不切功能",
+               !router.handle(.arrowRight) && !router.handle(.arrowLeft) && router.level == .bar)
+        router.switchTo(.translation)
+        expect("模块内 ← → 不切功能",
+               !router.handle(.arrowLeft) && !router.handle(.arrowRight)
+               && router.level == .module(.translation))
         _ = router.handle(.escape)
 
         // 3. ⌘1–4 直达
@@ -91,6 +101,23 @@ enum DebugSelfTest {
         expect("Tab 切换后文本随行（翻译）", router.translationSource == "hello")
         router.switchTo(.clipboard)
         expect("切回剪贴板仍保留搜索词", router.clipboardQuery == "hello")
+
+        // 6a. 输入框光标编辑：← → 只移动光标，不再切功能，能改中间的字符
+        router.switchTo(.translation)
+        router.setText("abcd")
+        await settle(0.15)
+        sendKey(123, into: panel)   // ←
+        sendKey(123, into: panel)   // ←
+        type("X", into: panel)
+        await settle(0.15)
+        expect("← 移动光标后能在中间插入", router.translationSource == "abXcd")
+        sendKey(124, into: panel)   // →
+        type("Y", into: panel)
+        await settle(0.15)
+        expect("→ 移动光标后继续插入", router.translationSource == "abXcYd")
+        expect("输入框与路由文本一致", router.text == router.translationSource)
+        _ = router.handle(.escape)
+        await settle(0.1)
 
         // 6b. 切到计算器：**不接管**上一条输入。
         //     翻译原文/译文、剪贴板搜索词都是自然语言，带进去只会「无法计算」。
@@ -1123,6 +1150,17 @@ enum DebugSelfTest {
     }
 
     private static func sendKey(_ keyCode: UInt16, into panel: KeyboardHUDPanel) {
+        // 方向键要带上对应的 function key 字符，否则 NSTextView 的
+        // interpretKeyEvents 认不出它是 moveLeft/moveRight。
+        let characters: String
+        switch keyCode {
+        case 123: characters = "\u{F702}"   // ←
+        case 124: characters = "\u{F703}"   // →
+        case 125: characters = "\u{F701}"   // ↓
+        case 126: characters = "\u{F700}"   // ↑
+        case 51: characters = "\u{7F}"      // ⌫
+        default: characters = ""
+        }
         guard let event = NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
@@ -1130,8 +1168,8 @@ enum DebugSelfTest {
             timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: panel.windowNumber,
             context: nil,
-            characters: keyCode == 51 ? "\u{7F}" : "",
-            charactersIgnoringModifiers: keyCode == 51 ? "\u{7F}" : "",
+            characters: characters,
+            charactersIgnoringModifiers: characters,
             isARepeat: false,
             keyCode: keyCode
         ) else { return }

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// 顶部工具条：左侧输入框 + 右侧四个圆形功能按钮（Spotlight 式）。
@@ -44,19 +45,18 @@ struct SpotlightBarView: View {
                 .foregroundStyle(router.currentModule == nil ? Color.secondary : Color.accentColor)
                 .frame(width: 18)
 
-            HStack(spacing: 2) {
-                Text(displayText)
-                    .font(inputFont)
-                    .foregroundStyle(router.text.isEmpty ? Color.secondary.opacity(0.75) : Color.primary)
-                    .lineLimit(1)
-                    // 占位文案尾部截断；用户输入时保留末尾（光标所在处）可见。
-                    .truncationMode(router.text.isEmpty ? .tail : .head)
-
-                if router.acceptsText {
-                    BlinkingCaret()
-                }
-                Spacer(minLength: 0)
-            }
+            // 文字与光标都由输入框自己绘制：这样左右键移动光标、点击定位、拖选、
+            // 长文本横向滚动才是真的能用（自绘文字只能把光标钉在末尾）。
+            KeyCaptureField(
+                router: router,
+                text: router.text,
+                focusToken: router.focusToken,
+                textToken: router.textToken,
+                font: fieldFont,
+                placeholder: placeholderText
+            )
+            .frame(height: 22)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             trailingHint
         }
@@ -71,18 +71,18 @@ struct SpotlightBarView: View {
         router.currentModule?.symbol ?? "magnifyingglass"
     }
 
-    private var inputFont: Font {
+    private var fieldFont: NSFont {
         if case .module(.calculator) = router.level {
-            return Typography.expression
+            return .monospacedSystemFont(ofSize: 17, weight: .regular)
         }
-        return .system(size: 17, weight: .regular)
+        return .systemFont(ofSize: 17)
     }
 
-    private var displayText: String {
-        if !router.text.isEmpty { return router.text }
+    /// 输入框为空时的提示文字（由 NSTextField 自己绘制，光标自然落在它前面）。
+    private var placeholderText: String {
         switch router.level {
         case .hidden, .bar:
-            return "Tab 或方向键切换功能"
+            return "Tab 切换功能"
         case .module(.clipboard):
             return "搜索剪贴板"
         case .module(.translation):

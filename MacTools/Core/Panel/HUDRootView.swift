@@ -40,24 +40,9 @@ struct HUDRootView: View {
             }
             .frame(width: SpotlightBarView.width, alignment: .top)
             .padding(.top, PanelPositioner.topInset)
-
-            // 唯一文本入口：放在输入框内，让 IME 候选窗贴着光标出现。
-            KeyCaptureField(
-                router: router,
-                text: router.text,
-                focusToken: router.focusToken,
-                textToken: router.textToken
-            )
-            .frame(width: 2, height: 12)
-            .position(x: 300, y: fieldCenterY)
         }
         .frame(width: PanelPositioner.panelSize.width, height: PanelPositioner.panelSize.height)
         .animation(animation, value: router.level)
-    }
-
-    /// 隐形输入框的中心 y（布局固定，因此可直接算）。
-    private var fieldCenterY: CGFloat {
-        PanelPositioner.topInset + SpotlightBarView.height / 2
     }
 
     @ViewBuilder
