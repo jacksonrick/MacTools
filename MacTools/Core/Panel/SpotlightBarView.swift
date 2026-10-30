@@ -89,6 +89,8 @@ struct SpotlightBarView: View {
             return "输入翻译文本"
         case .module(.calculator):
             return "输入计算表达式"
+        case .module(.json):
+            return "粘贴 JSON 后回车格式化"
         case .module(.screenshot):
             return "回车开始截图"
         }

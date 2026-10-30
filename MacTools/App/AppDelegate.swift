@@ -72,6 +72,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     environment.router.open(at: .translation)
                     _ = environment.translation.handle(.arrowDown, router: environment.router)
                 case "calculator": environment.router.open(at: .calculator, seed: "23*4")
+                case "json", "json-collapsed", "json-edit":
+                    // 抓 JSON 版式用：塞一段嵌套对象，回车格式化；
+                    // `json-collapsed` 额外点一次「折叠」看占位效果。
+                    environment.router.open(at: .json)
+                    environment.router.setText(
+                        "{\"name\":\"MacTools\",\"version\":\"1.0.0\",\"tags\":[\"macos\",\"swift\",\"utility\"],\"nested\":{\"deep\":{\"value\":42,\"enabled\":true}},\"count\":1234,\"ratio\":0.85}"
+                    )
+                    _ = environment.json.handle(.enter, router: environment.router)
+                    if state == "json-collapsed" {
+                        environment.json.toggleFoldAll()
+                    } else if state == "json-edit" {
+                        environment.json.beginEditing()
+                    }
                 case "screenshot": environment.router.open(at: .screenshot)
                 case "settings":
                     environment.openSettings(page: page)

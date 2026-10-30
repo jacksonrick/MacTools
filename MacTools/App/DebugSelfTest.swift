@@ -56,11 +56,12 @@ enum DebugSelfTest {
         expect("Tab → screenshot", router.handle(.tab) && router.level == .module(.screenshot))
         expect("Tab → translation", router.handle(.tab) && router.level == .module(.translation))
         expect("Tab → calculator", router.handle(.tab) && router.level == .module(.calculator))
+        expect("Tab → json", router.handle(.tab) && router.level == .module(.json))
         expect("Tab 回绕 → clipboard", router.handle(.tab) && router.level == .module(.clipboard))
-        expect("⇧Tab → calculator", router.handle(.shiftTab) && router.level == .module(.calculator))
+        expect("⇧Tab → json", router.handle(.shiftTab) && router.level == .module(.json))
         expect("Esc → bar", router.handle(.escape) && router.level == .bar)
         expect("bar 中 → → clipboard", router.handle(.arrowRight) && router.level == .module(.clipboard))
-        expect("bar 中 ← → 回绕 calculator", { _ = router.handle(.escape); return router.handle(.arrowLeft) }() && router.level == .module(.calculator))
+        expect("bar 中 ← → 回绕 json", { _ = router.handle(.escape); return router.handle(.arrowLeft) }() && router.level == .module(.json))
         _ = router.handle(.escape)
 
         // 3. ⌘1–4 直达
@@ -277,6 +278,84 @@ enum DebugSelfTest {
         environment.settings.moduleOrder = originalOrder
         _ = router.handle(.escape)
         await settle(0.3)
+
+        // 13e. JSON 格式化：纯文本层
+        do {
+            let raw = "{\"a\":1,\"b\":[1,2,3],\"c\":{\"d\":true}}"
+            let pretty = try JSONFormatter.pretty(raw)
+            expect("JSON 格式化用 2 空格缩进", pretty.contains("\n  \"a\": 1,"))
+            expect("JSON 空数组不展开", try JSONFormatter.pretty("{\"a\":[]}").contains("\"a\": []"))
+            expect("JSON 空对象不展开", try JSONFormatter.pretty("{\"a\":{}}").contains("\"a\": {}"))
+            expect("JSON 压缩回单行", try JSONFormatter.minify(pretty) == raw)
+            expect("JSON 保留数字写法", try JSONFormatter.minify("{\"n\":1.50}") == "{\"n\":1.50}")
+            expect("JSON 保留键顺序", try JSONFormatter.minify("{\"z\":1,\"a\":2}") == "{\"z\":1,\"a\":2}")
+            expect("JSON 格式化幂等", try JSONFormatter.pretty(pretty) == pretty)
+            expect("非法 JSON 被拒绝", (try? JSONFormatter.pretty("{\"a\":}")) == nil)
+
+            expect("去转义：剥外层引号",
+                   JSONFormatter.unescapeIfNeeded("\"{\\\"a\\\":1}\"") == "{\"a\":1}")
+            expect("去转义：无外层引号",
+                   JSONFormatter.unescapeIfNeeded("{\\\"a\\\":1}") == "{\"a\":1}")
+            expect("正常 JSON 不被去转义破坏",
+                   JSONFormatter.unescapeIfNeeded("{\"path\":\"a\\\\b\"}") == "{\"path\":\"a\\\\b\"}")
+
+            let nested = "{\"a\":{\"b\":1,\"c\":2}}"
+            let nestedPretty = try JSONFormatter.pretty(nested)
+            let blocks = JSONFormatter.foldBlocks(nestedPretty)
+            expect("识别可折叠块", blocks.count == 2)
+            let collapsed = JSONFormatter.collapse(nestedPretty, blocks: [blocks[0]])
+            expect("折叠后用省略号占位", collapsed.contains("…"))
+            expect("折叠后行数变少",
+                   collapsed.split(separator: "\n").count < nestedPretty.split(separator: "\n").count)
+            expect("不折叠时原样返回",
+                   JSONFormatter.collapse(nestedPretty, blocks: []) == nestedPretty)
+        } catch {
+            expect("JSON 格式化不应抛错：\(error)", false)
+        }
+
+        // 13f. JSON 控制器：回车格式化、一键折叠、离开即清空
+        router.open(at: .json)
+        await settle(0.12)
+        expect("JSON 进入时为空",
+               environment.json.phase == .input && environment.json.formatted.isEmpty)
+        router.setText("{\"a\":{\"b\":1,\"c\":2}}")
+        await settle(0.1)
+        expect("JSON 回车格式化",
+               router.handle(.enter)
+               && environment.json.phase == .result
+               && environment.json.formatted.contains("\n  \"a\": {"))
+        expect("JSON 可以折叠", !environment.json.foldBlocks.isEmpty)
+        let unfolded = environment.json.displayText
+        environment.json.toggleFoldAll()
+        expect("一键折叠让文本变短", environment.json.displayText.count < unfolded.count)
+        expect("折叠后状态备注隐藏行数", environment.json.hiddenLineCount > 0)
+        environment.json.toggleFoldAll()
+        expect("再按一次展开还原", environment.json.displayText == unfolded)
+        _ = router.handle(.escape)
+        await settle(0.2)
+        expect("离开 JSON 即清空", environment.json.formatted.isEmpty && environment.json.phase == .input)
+
+        // 13g. JSON 编辑态：折叠会被强制展开，改完能回写
+        router.open(at: .json)
+        await settle(0.1)
+        router.setText("{\"a\":{\"b\":1,\"c\":2}}")
+        _ = router.handle(.enter)
+        environment.json.toggleFoldAll()
+        let hadFolds = !environment.json.collapsedBlocks.isEmpty
+        environment.json.beginEditing()
+        expect("进编辑态先展开折叠", hadFolds && environment.json.collapsedBlocks.isEmpty)
+        expect("进编辑态后不可再折叠", !environment.json.canFold)
+        environment.json.updateEditedText("{\"a\":1}")
+        expect("编辑内容回写结果", environment.json.formatted == "{\"a\":1}")
+        environment.json.commitEdit()
+        expect("提交后退出编辑态", !environment.json.isEditing && environment.json.errorMessage == nil)
+        environment.json.beginEditing()
+        environment.json.updateEditedText("{\"a\":")
+        environment.json.commitEdit()
+        expect("非法内容只提示不丢弃",
+               environment.json.errorMessage != nil && environment.json.formatted == "{\"a\":")
+        _ = router.handle(.escape)
+        await settle(0.2)
 
         // 14. 历史上限与 FIFO（内存库，不污染真实数据）
         if let tempDB = try? AppDatabase.inMemory() {

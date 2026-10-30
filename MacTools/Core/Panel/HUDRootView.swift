@@ -9,6 +9,7 @@ struct HUDRootView: View {
     let calculator: CalculatorController?
     let clipboard: ClipboardController?
     let translation: TranslationController?
+    let json: JSONController?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -81,6 +82,12 @@ struct HUDRootView: View {
                 CalculatorModuleView(controller: calculator, router: router)
             } else {
                 PlaceholderModuleView(module: .calculator)
+            }
+        case .json:
+            if let json {
+                JSONModuleView(controller: json, router: router)
+            } else {
+                PlaceholderModuleView(module: .json)
             }
         }
     }

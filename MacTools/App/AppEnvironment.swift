@@ -21,6 +21,7 @@ final class AppEnvironment {
     let translationService: TranslationService
     let translationHistory: TranslationHistory
     let translation: TranslationController
+    let json: JSONController
     let screenshot: ScreenshotController
     private let clipboardMonitor: ClipboardMonitor
 
@@ -82,12 +83,16 @@ final class AppEnvironment {
         self.translationHistory = translationHistory
         self.translation = translation
 
+        let json = JSONController()
+        self.json = json
+
         let screenshot = ScreenshotController(settings: settings, permissions: permissions)
         self.screenshot = screenshot
 
         router.register(calculator)
         router.register(clipboard)
         router.register(translation)
+        router.register(json)
         router.register(ScreenshotController.Module(controller: screenshot))
         router.panel = panel
         router.settings = settings
@@ -140,7 +145,8 @@ final class AppEnvironment {
             settings: settings,
             calculator: calculator,
             clipboard: clipboard,
-            translation: translation
+            translation: translation,
+            json: json
         )
         #if DEBUG
         if ProcessInfo.processInfo.environment["MACTOOLS_DEBUG_SOLID"] == "1" {

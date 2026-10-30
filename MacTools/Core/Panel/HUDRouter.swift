@@ -7,6 +7,7 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
     case screenshot
     case translation
     case calculator
+    case json
 
     var id: String { rawValue }
 
@@ -16,6 +17,7 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .screenshot: "截图"
         case .translation: "翻译"
         case .calculator: "计算器"
+        case .json: "JSON"
         }
     }
 
@@ -25,6 +27,7 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .screenshot: "camera.viewfinder"
         case .translation: "character.bubble"
         case .calculator: "equal.square"
+        case .json: "curlybraces"
         }
     }
 
@@ -35,6 +38,7 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .screenshot: "回车开始截图"
         case .translation: "划词即译"
         case .calculator: "实时求值"
+        case .json: "格式化与折叠"
         }
     }
 
@@ -104,6 +108,7 @@ final class HUDRouter {
     var clipboardQuery: String = ""
     var calcExpression: String = ""
     var translationSource: String = ""
+    var jsonSource: String = ""
 
     private(set) var statusMessage: String?
     private(set) var isDismissing = false
@@ -164,6 +169,7 @@ final class HUDRouter {
         case .module(.clipboard): clipboardQuery
         case .module(.calculator): calcExpression
         case .module(.translation): translationSource
+        case .module(.json): jsonSource
         case .module(.screenshot): ""
         }
     }
@@ -188,6 +194,9 @@ final class HUDRouter {
             case .translation:
                 translationSource = value
                 controllers[.translation]?.didChangeText(value, router: self)
+            case .json:
+                jsonSource = value
+                controllers[.json]?.didChangeText(value, router: self)
             case .screenshot:
                 break
             }
@@ -302,6 +311,8 @@ final class HUDRouter {
             calcExpression = seed ?? ""
         case .translation:
             translationSource = seed ?? ""
+        case .json:
+            jsonSource = seed ?? ""
         case .screenshot:
             break
         }

@@ -4,7 +4,7 @@
 
 **一个 ⌥Space 唤起、纯键盘驱动的 macOS 菜单栏工具集**
 
-剪贴板历史 · 区域截图标注 · 划词翻译 · 自然语言计算器
+剪贴板历史 · 区域截图标注 · 划词翻译 · 自然语言计算器 · JSON 格式化
 
 [![Platform](https://img.shields.io/badge/macOS-26.0%2B-000000?logo=apple&logoColor=white)](#系统要求)
 [![Swift](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)](#技术栈)
@@ -16,7 +16,7 @@
 
 ## 它是什么
 
-菜单栏常驻，没有 Dock 图标，也没有主窗口。按下 `⌥Space`，屏幕顶部会落下一条窄窄的工具条：左侧输入框，右侧四个圆形按钮。四个模块（剪贴板 / 截图 / 翻译 / 计算器）共用同一个输入框、同一套键盘语义——`Tab` 循环切换，输入框的含义随激活的模块改变。
+菜单栏常驻，没有 Dock 图标，也没有主窗口。按下 `⌥Space`，屏幕顶部会落下一条窄窄的工具条：左侧输入框，右侧一排圆形按钮（默认五个）。各模块（剪贴板 / 截图 / 翻译 / 计算器 / JSON）共用同一个输入框、同一套键盘语义——`Tab` 循环切换，输入框的含义随激活的模块改变。
 
 唤起时直接落在**排序第一的功能**上。顺序在设置 → 通用 → 功能顺序里拖动调整，工具条排列、`Tab` 循环、`⌘1`–`⌘4` 全部跟随同一个顺序。`Esc` 可以从功能退回工具条空态（此时输入框不接受输入，只用于切换）。
 
@@ -62,6 +62,18 @@
 - SoulverCore 驱动，边输入边出结果：四则、括号、百分比、变量、单位换算
 - `↓` 调出历史（最多 10 条），`↩` 把结果直接键入到当前光标处
 
+### JSON 格式化
+
+<img src="images/6.png" alt="JSON 格式化" width="100%">
+
+- 粘贴原始 JSON（包括被转义成 `{\"a\":1}` 的那种），`↩` 格式化：自动去转义、2 空格缩进
+- 语法高亮 + 行号；跨行的 `{}` / `[]` 可以一键折叠成一行 `…`
+- `⌘M` 压缩成单行，`⌘C` 复制，双击进入编辑（编辑时自动展开，`Esc` 或「完成」提交）
+- 不做历史：离开功能即清空，不落盘
+
+格式化由字符扫描完成而不是「解析成 AST 再序列化」，所以键的顺序、`1.50` 这类数字写法、
+`1e3` 这类指数都会原样保留——`JSONSerialization` 会按哈希重排键，格式化完看着像换了张脸。
+
 ## 快捷键
 
 全局（可在「设置 → 通用」重新录制，带冲突检测）：
@@ -85,6 +97,7 @@
 | 剪贴板 | `↑` `↓` 选择，`⌘1`–`⌘9` 直取，`⌘P` 置顶，`↩` 粘贴 |
 | 计算器 | 直接输入表达式，`↓` 进历史（`↓` 往更旧、`↑` 回更新），`↩` 键入结果 |
 | 翻译 | `↩` 翻译（有译文时改为键入），`↓` 进历史，`⌘L` 切换目标语言 |
+| JSON | `↩` 格式化，`⌘M` 压缩，`⌘C` 复制，`⌘K` 折叠，双击编辑 |
 | 截图 | 激活后 `↩` 开始截图；标注时 `r` `a` `p` `m` `t` 切工具，`⌘Z` 撤销，`⌫` 删除，`↩` / `⌘C` 复制，`⌘S` 保存，`Esc` 取消 |
 
 ## 安装
@@ -166,7 +179,7 @@ MacTools/
   Core/
     Panel/        浮窗、路由器、位置计算、隐形输入框、顶部工具条
     Hotkey/       Carbon 全局热键、快捷键录制、开机自启
-    Settings/     设置存储与五个设置页
+    Settings/     设置存储与四个设置页
     Permissions/  权限协调、⌘V 合成粘贴
     Storage/      单库（clips + kv）、计算历史、旧数据搬迁
   DesignSystem/   动效常量、玻璃材质、字体
@@ -176,6 +189,7 @@ MacTools/
     Screenshot/   冻结整屏、选区覆盖层、标注画布、工具条
     Translation/  双引擎 Provider、取词服务、TTS
     Calculator/   SoulverCore 引擎与视图
+    JSON/         格式化/压缩/折叠、语法高亮代码视图
   Resources/      Assets.xcassets（AppIcon / AccentColor）
 Config/           签名 entitlements
 scripts/          build.sh / install.sh / selftest.sh / make-signing-identity.sh
@@ -187,7 +201,7 @@ scripts/          build.sh / install.sh / selftest.sh / make-signing-identity.sh
 
 ```sh
 ./scripts/build.sh Debug && ./scripts/selftest.sh
-# === SELFTEST PASSED (182/182) ===
+# === SELFTEST PASSED (208/208) ===
 ```
 
 没有屏幕录制与辅助功能权限也能跑通——真实截屏、`⌘V` 合成、在线 TTS 这几条路径按权限状态分支断言。
@@ -200,7 +214,7 @@ MACTOOLS_DEBUG_SNAPSHOT_STATE=clipboard \
 open -n build/Build/Products/Debug/MacTools.app
 ```
 
-可用的状态有 `bar` / `clipboard` / `translation` / `calculator` / `screenshot` / `annotate` / `settings`。另有 `MACTOOLS_DEBUG_FLOW` 系列用于复现截图链路的时序问题，`MACTOOLS_DEBUG_TRACE=1` 打开诊断日志（默认这些日志连字符串都不会拼出来，Release 里更是不落地）。
+可用的状态有 `bar` / `clipboard` / `translation` / `calculator` / `json` / `json-collapsed` / `json-edit` / `screenshot` / `annotate` / `settings`。另有 `MACTOOLS_DEBUG_FLOW` 系列用于复现截图链路的时序问题，`MACTOOLS_DEBUG_TRACE=1` 打开诊断日志（默认这些日志连字符串都不会拼出来，Release 里更是不落地）。
 
 ## 已知限制
 
