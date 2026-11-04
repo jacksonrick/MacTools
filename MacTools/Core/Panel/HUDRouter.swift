@@ -128,6 +128,7 @@ final class HUDRouter {
     private var controllers: [ModuleID: any ModuleControlling] = [:]
     private var statusTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
+    private var focusLossTask: Task<Void, Never>?
 
     var isVisible: Bool {
         level != .hidden && !isDismissing
@@ -393,6 +394,22 @@ final class HUDRouter {
         panel?.resetAfterDismiss()
     }
 
+    /// 面板丢失 key：等价于「用户点了别处」，收起浮窗。
+    ///
+    /// 不能见到通知就关——自己让出 key（关闭、粘贴、截图）也会发这条通知，
+    /// 时机还夹在淡出动画里。所以延后一拍再确认一次：仍在显示、且 key 确实没了，才收。
+    func handleFocusLoss() {
+        guard level != .hidden, !isDismissing else { return }
+        focusLossTask?.cancel()
+        focusLossTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard let self, !Task.isCancelled else { return }
+            guard level != .hidden, !isDismissing else { return }
+            guard let panel, !panel.isKeyWindow else { return }
+            close()
+        }
+    }
+
     // MARK: 按键派发
 
     @discardableResult
@@ -493,6 +510,8 @@ final class HUDRouter {
 
     private func showPanel() {
         guard let panel else { return }
+        // 上一次唤起留下的「失焦待收」不能跨到这一次。
+        focusLossTask?.cancel()
         panel.positionOnActiveScreen()
         panel.engageKeyboard()
         requestFocus()

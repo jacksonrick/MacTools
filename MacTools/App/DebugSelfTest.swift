@@ -250,6 +250,36 @@ enum DebugSelfTest {
         _ = router.handle(.escape)
         await settle(0.3)
 
+        // 13a. 历史列表要跟随高亮滚动：条目一旦超过可视区，选中项不能被滚出屏幕
+        let savedCalcHistory = environment.calculationHistory.records
+        for index in 0..<10 {
+            environment.calculationHistory.add(expression: "h\(index)+1", result: "\(index + 1)")
+        }
+        router.open(at: .calculator)
+        await settle(0.2)
+        expect("↓ 进入满历史", router.handle(.arrowDown)
+               && environment.calculator.mode == .history)
+        for _ in 0..<(environment.calculationHistory.records.count - 1) {
+            _ = router.handle(.arrowDown)
+            // 每一次按键之间让视图重绘一轮：这才是用户逐次按 ↓ 的真实时序
+            // （连发时状态会一次性推进到位，onChange 不会补发）。
+            await settle(0.06)
+        }
+        await settle(0.5)
+        if let scroll = findVerticalScrollView(in: panel.contentView) {
+            expect("历史列表跟随高亮滚动",
+                   environment.calculator.historyIndex == environment.calculationHistory.records.count - 1
+                   && scroll.contentView.bounds.origin.y > 1)
+        } else {
+            expect("能在面板里找到历史列表", false)
+        }
+        router.close()
+        await settle(0.4)
+        environment.calculationHistory.clear()
+        for record in savedCalcHistory.reversed() {
+            environment.calculationHistory.add(expression: record.expression, result: record.result)
+        }
+
         // 13b. 翻译历史：存储层（内存库，不污染真实数据）
         if let tempDB = try? AppDatabase.inMemory() {
             let tempTranslation = TranslationHistory(database: tempDB)
@@ -1040,6 +1070,14 @@ enum DebugSelfTest {
         await settle(0.4)
         settingsWindow?.close()
 
+        // 23b. 失焦即收起：key 被别的窗口/App 抢走时，浮窗不能一直挂在屏幕上
+        router.open()
+        await settle(0.25)
+        expect("唤起后浮窗持有 key", panel.isKeyWindow)
+        panel.resignKey()
+        await settle(0.6)
+        expect("失去 key 后自动收起", router.level == .hidden && !panel.isVisible)
+
         // 24. 全键盘走查（不使用鼠标）
         router.open()
         await settle(0.25)
@@ -1118,6 +1156,18 @@ enum DebugSelfTest {
         if let ruler = view as? LineNumberRulerView { return ruler }
         for subview in view.subviews {
             if let found = findRuler(in: subview) { return found }
+        }
+        return nil
+    }
+
+    /// 面板里第一个带纵向滚动的 `NSScrollView`（SwiftUI 的 ScrollView 最终也是它）。
+    private static func findVerticalScrollView(in view: NSView?) -> NSScrollView? {
+        guard let view else { return nil }
+        if let scroll = view as? NSScrollView, scroll.hasVerticalScroller || scroll.documentView != nil {
+            return scroll
+        }
+        for subview in view.subviews {
+            if let found = findVerticalScrollView(in: subview) { return found }
         }
         return nil
     }

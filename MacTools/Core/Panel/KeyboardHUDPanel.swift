@@ -7,6 +7,8 @@ final class KeyboardHUDPanel: NSPanel {
 
     private(set) var keyboardModeEngaged = false
     weak var router: HUDRouter?
+    /// 通知令牌本身不是 Sendable，而 deinit 是 nonisolated。
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
 
     init() {
         super.init(
@@ -27,6 +29,25 @@ final class KeyboardHUDPanel: NSPanel {
         becomesKeyOnlyIfNeeded = false
         ignoresMouseEvents = false
         worksWhenModal = true
+
+        // 失焦即收起：点击别的 App、桌面、菜单栏，本质都是「key 被别人抢走」。
+        // 不能用 App 失活通知——非激活面板从不让 App 变成 active，那条永远不响。
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: self,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.keyboardModeEngaged else { return }
+                self.router?.handleFocusLoss()
+            }
+        }
+    }
+
+    deinit {
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+        }
     }
 
     override var canBecomeKey: Bool { keyboardModeEngaged }

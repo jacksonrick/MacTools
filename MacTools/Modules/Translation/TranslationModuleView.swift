@@ -51,15 +51,38 @@ struct TranslationModuleView: View {
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(Array(controller.history.records.enumerated()), id: \.element.id) { index, record in
-                            historyRow(record: record, selected: index == controller.historyIndex)
+                // 键盘选中的条目必须跟着滚：条目数超过卡片高度时，光靠 ScrollView 不会自己走。
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(Array(controller.history.records.enumerated()), id: \.element.id) { index, record in
+                                historyRow(record: record, selected: index == controller.historyIndex)
+                                    .id(index)
+                            }
                         }
+                        .padding(.vertical, 2)
+                    }
+                    .frame(maxHeight: .infinity)
+                    // 同计算器：视图出现时先对齐一次，之后每次换选中项再跟。
+                    .onAppear { alignHistory(proxy, to: controller.historyIndex, animated: false) }
+                    .onChange(of: controller.historyIndex) { _, newValue in
+                        alignHistory(proxy, to: newValue, animated: true)
                     }
                 }
-                .frame(maxHeight: .infinity)
             }
+        }
+    }
+
+    /// 让选中项滚进可视区。`animated` 只在「已经看得见、按键换行」时为真：
+    /// 列表刚出现时直接定位，否则第一屏会先看到顶部再滚过去。
+    private func alignHistory(_ proxy: ScrollViewProxy, to index: Int, animated: Bool) {
+        guard index > 0 else { return }
+        if animated {
+            withAnimation(.easeOut(duration: 0.12)) {
+                proxy.scrollTo(index, anchor: .center)
+            }
+        } else {
+            proxy.scrollTo(index, anchor: .center)
         }
     }
 

@@ -128,15 +128,39 @@ struct CalculatorModuleView: View {
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(Array(controller.history.records.enumerated()), id: \.element.id) { index, record in
-                            historyRow(record: record, selected: index == controller.historyIndex)
+                // 同上：↑↓ 移动高亮时让列表跟随，否则超出可视区后选中项会「跑丢」。
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(Array(controller.history.records.enumerated()), id: \.element.id) { index, record in
+                                historyRow(record: record, selected: index == controller.historyIndex)
+                                    .id(index)
+                            }
                         }
+                        .padding(.vertical, 2)
+                    }
+                    .frame(height: 200)
+                    // 列表刚出现时也要对上：连着按 ↓ 时状态可能一次性推进多条，
+                    // 那批变化发生在视图出现之前，onChange 不会补发。
+                    .onAppear { alignHistory(proxy, to: controller.historyIndex, animated: false) }
+                    .onChange(of: controller.historyIndex) { _, newValue in
+                        alignHistory(proxy, to: newValue, animated: true)
                     }
                 }
-                .frame(height: 200)
             }
+        }
+    }
+
+    /// 让选中项滚进可视区。`animated` 只在「已经看得见、按键换行」时为真：
+    /// 列表刚出现时直接定位，否则第一屏会先看到顶部再滚过去。
+    private func alignHistory(_ proxy: ScrollViewProxy, to index: Int, animated: Bool) {
+        guard index > 0 else { return }
+        if animated {
+            withAnimation(.easeOut(duration: 0.12)) {
+                proxy.scrollTo(index, anchor: .center)
+            }
+        } else {
+            proxy.scrollTo(index, anchor: .center)
         }
     }
 
