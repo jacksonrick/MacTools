@@ -9,6 +9,8 @@ enum Motion {
     /// 功能卡片出现/切换（工具条不动，只有内容区变形）。
     static let morphForward = Animation.spring(response: 0.36, dampingFraction: 0.80)
     static let settingSwitch = Animation.smooth(duration: 0.22)
+    /// 设置页切页：内容淡入 + 轻微上移，侧栏药丸滑块同步飞过去。
+    static let pageSwitch = Animation.spring(response: 0.32, dampingFraction: 0.86)
 
     /// 关闭淡出时长（秒），必须与面板 `fadeOutAndOrderOut` 的默认时长一致。
     static let dismissDuration: Double = 0.14

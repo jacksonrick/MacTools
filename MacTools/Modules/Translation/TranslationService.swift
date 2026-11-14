@@ -148,9 +148,10 @@ final class SpeechService {
     func speakLocally(_ text: String, language: String) {
         stop()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: Self.systemLanguageCode(language))
+        utterance.voice = Self.voice(for: language)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         isSpeaking = true
+        Log.trace("[tts] \(language) → \(utterance.voice?.language ?? "系统默认") / \(utterance.voice?.name ?? "-")")
         synthesizer.speak(utterance)
     }
 
@@ -186,15 +187,66 @@ final class SpeechService {
 
     static func systemLanguageCode(_ code: String) -> String {
         switch code {
-        case "zh-CHS", "zh": "zh-CN"
-        case "zh-CHT": "zh-TW"
+        case "zh-CHS", "zh", "zh-Hans": "zh-CN"
+        case "zh-CHT", "zh-Hant": "zh-TW"
         case "en": "en-US"
         case "ja": "ja-JP"
         case "ko": "ko-KR"
         case "fr": "fr-FR"
         case "de": "de-DE"
-        default: Locale.current.identifier
+        // Locale 用的是下划线（zh_CN），语音标识用连字符，这里统一一下。
+        default: Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
         }
+    }
+
+    /// 显式挑一个语音，中文固定「普通话优先」。
+    ///
+    /// **不能用 `AVSpeechSynthesisVoice(language:)`**。实测（macOS 26, 简体中文系统）：
+    /// 这个初始化器对 `zh-CN` / `zh-TW` / `zh-HK` 一律返回 `Sinji / yue-HK` —— 粤语。
+    /// 它本质上是"猜一个最接近的"，猜错时不会返回 nil，所以调用方毫无察觉，
+    /// 这就是"读中文像粤语"的真正原因（上一版换成候选链也没用，因为三个码都命中同一条语音）。
+    ///
+    /// 现在改成遍历已安装语音、按 `language` 精确匹配；同一语言里排除 Eloquence 系列
+    /// （Eddy / Flo / Grandma 那些玩具音），优先高音质。都找不到就返回 nil，
+    /// 由调用方决定要不要说 —— 不再让它悄悄回落到系统默认语音。
+    static func voice(for language: String) -> AVSpeechSynthesisVoice? {
+        let all = AVSpeechSynthesisVoice.speechVoices()
+        for code in candidateCodes(for: language) {
+            let matches = all.filter { $0.language.caseInsensitiveCompare(code) == .orderedSame }
+            if let best = bestVoice(in: matches) { return best }
+        }
+        return nil
+    }
+
+    private static func candidateCodes(for language: String) -> [String] {
+        let lowered = language.lowercased()
+        if lowered.hasPrefix("zh") {
+            // zh-CN 是普通话（简体）；zh-TW 兜底，zh-HK 是粤语、放最后。
+            return ["zh-CN", "zh-TW", "zh-HK"]
+        }
+        let code = systemLanguageCode(language)
+        // 精确码找不到时退到语种前缀（en-GB → en-US 这种情况）。
+        let prefix = String(code.split(separator: "-").first ?? "")
+        return prefix.isEmpty || prefix == code ? [code] : [code, prefix]
+    }
+
+    private static func bestVoice(in voices: [AVSpeechSynthesisVoice]) -> AVSpeechSynthesisVoice? {
+        guard !voices.isEmpty else { return nil }
+        let real = voices.filter { !$0.identifier.contains(".eloquence.") }
+        let pool = real.isEmpty ? voices : real
+        return pool.max { score($0) < score($1) }
+    }
+
+    private static func score(_ voice: AVSpeechSynthesisVoice) -> Int {
+        var value = 0
+        switch voice.quality {
+        case .premium: value += 30
+        case .enhanced: value += 20
+        default: value += 10
+        }
+        // `com.apple.voice.compact.*` 是系统自带的常规音色，比第三方/扩展包更稳。
+        if voice.identifier.contains(".voice.compact.") { value += 2 }
+        return value
     }
 }
 

@@ -2,57 +2,6 @@ import SwiftUI
 import Observation
 import AppKit
 
-enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
-    case clipboard
-    case screenshot
-    case translation
-    case calculator
-    case json
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .clipboard: "剪贴板"
-        case .screenshot: "截图"
-        case .translation: "翻译"
-        case .calculator: "计算器"
-        case .json: "JSON"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .clipboard: "doc.on.clipboard"
-        case .screenshot: "camera.viewfinder"
-        case .translation: "character.bubble"
-        case .calculator: "equal.square"
-        case .json: "curlybraces"
-        }
-    }
-
-    /// 百度 / 有道这类关键词提示，仅在工具条 tooltip 与设置页出现。
-    var subtitle: String {
-        switch self {
-        case .clipboard: "历史与搜索"
-        case .screenshot: "回车开始截图"
-        case .translation: "划词即译"
-        case .calculator: "实时求值"
-        case .json: "格式化与折叠"
-        }
-    }
-
-    /// 工具条上的顺序 = Tab 循环顺序。
-    var index: Int {
-        ModuleID.allCases.firstIndex(of: self) ?? 0
-    }
-
-    /// 该功能是否接收文本输入。
-    var acceptsText: Bool {
-        self != .screenshot
-    }
-}
-
 enum HUDKey: Equatable {
     case arrowUp
     case arrowDown
@@ -83,21 +32,29 @@ extension ModuleControlling {
     func didLeave(router: HUDRouter) {}
 }
 
-/// 顶层状态机：工具条（未激活）→ 功能（已激活）。
+/// 窗口层能力。路由只管状态与键盘派发，窗口建销交给装配层。
+@MainActor
+protocol ToolPresenting: AnyObject {
+    /// 建一个工具浮层（此时还未上屏）。
+    func presentToolPanel(for tool: ModuleID) -> KeyboardHUDPanel
+    /// 销毁当前工具浮层（摘 contentView + 释放窗口）。
+    func dismissToolPanel()
+    /// 无浮层的动作型工具（截图）。
+    func launchAction(_ tool: ModuleID)
+    /// 收起网格（打开浮层前必须先收，否则两个窗口会叠在一起）。
+    func dismissIsland()
+}
+
+/// 顶层状态机：`hidden` ↔ `module(tool)`。
 ///
-/// 交互模型参考 Spotlight：一个输入框 + 四个圆形功能按钮。
-/// - Tab / ⇧Tab 在功能间循环，未激活时按下即激活第一个（或最后一个）；
-///   方向键一律留给输入框（移动光标），功能内的 ↑↓ 由各控制器自行接管
-/// - 输入框内容随激活功能改变语义（搜索 / 翻译 / 求值），切换功能时文本随行；
-///   唯一例外是计算器——切进去一律从空开始（自然语言求不出值，留着更像是 bug）
+/// 重构后只剩两态：工具条（`bar`）与 Tab 循环都被网格取代，
+/// 网格本身不归路由管（它常驻、纯鼠标驱动，见 `IslandGridController`）。
 @Observable
 @MainActor
 final class HUDRouter {
 
     enum Level: Equatable {
         case hidden
-        /// 工具条可见但未激活任何功能
-        case bar
         case module(ModuleID)
     }
 
@@ -109,6 +66,7 @@ final class HUDRouter {
     var calcExpression: String = ""
     var translationSource: String = ""
     var jsonSource: String = ""
+    var quickAppsQuery: String = ""
 
     private(set) var statusMessage: String?
     private(set) var isDismissing = false
@@ -122,8 +80,7 @@ final class HUDRouter {
     weak var panel: KeyboardHUDPanel?
     weak var keyField: NSTextField?
     var settings: SettingsStore?
-    /// 截图没有独立视图：激活后回车即开始捕获（装配层注入）。
-    var onStartScreenshot: (@MainActor () -> Void)?
+    weak var presenter: ToolPresenting?
 
     private var controllers: [ModuleID: any ModuleControlling] = [:]
     private var statusTask: Task<Void, Never>?
@@ -139,17 +96,9 @@ final class HUDRouter {
         return nil
     }
 
-    /// 工具条上的功能顺序（来自设置）。Tab、⌘1–N 都按它计算。
-    var orderedModules: [ModuleID] {
-        settings?.orderedModules ?? ModuleID.allCases
-    }
-
-    /// 当前激活功能是否接收文本（截图与工具条空态都不接收）。
+    /// 当前浮层是否接收文本输入（截图 / 日历都不接收）。
     var acceptsText: Bool {
-        switch level {
-        case .hidden, .bar: false
-        case .module(let module): module.acceptsText
-        }
+        currentModule?.usesTextInput ?? false
     }
 
     // MARK: 注册
@@ -162,46 +111,46 @@ final class HUDRouter {
         controllers[module]
     }
 
-    // MARK: 文本通道（单一隐形输入框）
+    // MARK: 文本通道
 
     var text: String {
         switch level {
-        case .hidden, .bar: ""
+        case .hidden: ""
         case .module(.clipboard): clipboardQuery
         case .module(.calculator): calcExpression
         case .module(.translation): translationSource
         case .module(.json): jsonSource
-        case .module(.screenshot): ""
+        case .module(.quickApps): quickAppsQuery
+        case .module(.screenshot), .module(.calendar), .module(.systemMonitor), .module(.weather): ""
         }
     }
 
     /// 用户键入（来自隐形输入框）。会触发各层级联动。
     func applyText(_ value: String, fromField: Bool) {
-        switch level {
-        case .hidden, .bar:
-            // 工具条空态不接受输入：把打进来的字符弹回去（没有指令搜索了）。
+        guard case .module(let module) = level else {
+            // 没有浮层时打进来的字符要弹回去。
             if fromField { textToken += 1 }
-        case .module(.screenshot):
-            // 截图不接收输入：把刚打进来的字符弹回去。
-            if fromField { textToken += 1 }
-        case .module(let module):
-            switch module {
-            case .clipboard:
-                clipboardQuery = value
-                controllers[.clipboard]?.didChangeText(value, router: self)
-            case .calculator:
-                calcExpression = value
-                controllers[.calculator]?.didChangeText(value, router: self)
-            case .translation:
-                translationSource = value
-                controllers[.translation]?.didChangeText(value, router: self)
-            case .json:
-                jsonSource = value
-                controllers[.json]?.didChangeText(value, router: self)
-            case .screenshot:
-                break
-            }
+            return
         }
+        guard module.usesTextInput else {
+            if fromField { textToken += 1 }
+            return
+        }
+        switch module {
+        case .clipboard:
+            clipboardQuery = value
+        case .calculator:
+            calcExpression = value
+        case .translation:
+            translationSource = value
+        case .json:
+            jsonSource = value
+        case .quickApps:
+            quickAppsQuery = value
+        case .screenshot, .calendar, .systemMonitor, .weather:
+            return
+        }
+        controllers[module]?.didChangeText(value, router: self)
     }
 
     /// 程序化写入当前层级的文本（划词预填等）。
@@ -210,117 +159,56 @@ final class HUDRouter {
         textToken += 1
     }
 
-    // MARK: 状态转移
+    // MARK: 打开 / 关闭
 
-    /// 唤起：直接打开排序第一的功能。工具条空态只在按 Esc 返回时出现。
-    func open() {
-        dismissTask?.cancel()
-        isDismissing = false
-        let primary = settings?.primaryModule ?? ModuleID.allCases.first ?? .clipboard
-        enter(primary, seed: nil)
-        showPanel()
-    }
-
-    func open(at module: ModuleID, seed: String? = nil) {
-        dismissTask?.cancel()
-        isDismissing = false
-        enter(module, seed: seed)
-        showPanel()
-    }
-
-    func toggle() {
-        if isVisible {
-            close()
-        } else {
-            open()
+    /// 打开工具浮层。
+    ///
+    /// - `.action`（截图）：不建窗，直接执行；
+    /// - `.widget`（日历）：格子本身就是全部内容，点了什么都不做，**也不收起网格**；
+    /// - `.page`：建窗、抢键盘、交给控制器。
+    func open(_ tool: ModuleID, seed: String? = nil) {
+        switch tool.presentation {
+        case .widget:
+            return
+        case .action:
+            presenter?.dismissIsland()
+            presenter?.launchAction(tool)
+            return
+        case .page:
+            break
         }
-    }
 
-    /// 关键词 / 外部入口进入功能：清空输入框（可带 seed）。
-    func enter(_ module: ModuleID, seed: String?) {
-        #if DEBUG
-        HUDDebug.trace("enter(\(module.rawValue)) seed=\(seed ?? "nil") from=\(level)")
-        #endif
-        if let previous = currentModule, previous != module {
-            controllers[previous]?.didLeave(router: self)
-        }
-        resetText(for: module, seed: seed)
-        level = .module(module)
-        controllers[module]?.didEnter(router: self)
-        requestFocus()
-    }
-
-    /// Tab / ⌘1–4 / 点击按钮：切换激活功能，输入框文本随行（计算器除外，见下）。
-    func switchTo(_ module: ModuleID) {
-        if case .module(let current) = level, current == module {
+        // 已经停在这个工具上：只把焦点要回来，不重建窗口。
+        if case .module(let current) = level, current == tool, !isDismissing {
             requestFocus()
             return
         }
-        let carried = text
-        if let previous = currentModule {
-            controllers[previous]?.didLeave(router: self)
+
+        // 切换工具：旧窗必须先彻底销毁，否则会留下一个看不见却仍在的窗口。
+        if level != .hidden {
+            discardCurrentPanel()
         }
-        resetText(for: module, seed: nil)
-        // 先切层级再派发文本：applyText 按当前激活的功能落库。
-        level = .module(module)
-        // 计算器不接管上一条输入。翻译的原文/译文、剪贴板搜索词都是自然语言，
-        // 带进计算器只会求不出值——输入框里留着一句算不了的文本，比空着更像 bug。
-        // 想从工具条直达表达式，用 `=` 前缀，或进计算器后再输入。
-        if module.acceptsText, module != .calculator, !carried.isEmpty {
-            applyText(carried, fromField: false)
-        }
-        controllers[module]?.didEnter(router: self)
+
+        dismissTask?.cancel()
+        focusLossTask?.cancel()
+        isDismissing = false
+        presenter?.dismissIsland()
+
+        guard let panel = presenter?.presentToolPanel(for: tool) else { return }
+        self.panel = panel
+        resetText(for: tool, seed: seed)
+        level = .module(tool)
+        controllers[tool]?.didEnter(router: self)
+        panel.engageKeyboard()
         requestFocus()
     }
 
-    /// 按排序后的顺序循环。未激活时正向取第一个、反向取最后一个。
-    func cycle(by direction: Int) {
-        let all = orderedModules
-        guard !all.isEmpty else { return }
-
-        switch level {
-        case .hidden:
-            return
-        case .bar:
-            switchTo(direction >= 0 ? all[0] : all[all.count - 1])
-        case .module(let current):
-            guard let index = all.firstIndex(of: current) else { return }
-            let next = (index + direction + all.count) % all.count
-            switchTo(all[next])
-        }
+    /// 关闭动画时长（Reduce Motion 时立即关闭）
+    var dismissDuration: Double {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : Motion.dismissDuration
     }
 
-    func back() {
-        #if DEBUG
-        HUDDebug.trace("back() from=\(level)")
-        #endif
-        guard case .module(let module) = level else {
-            close()
-            return
-        }
-        controllers[module]?.didLeave(router: self)
-        level = .bar
-        textToken += 1
-        requestFocus()
-    }
-
-    private func resetText(for module: ModuleID, seed: String?) {
-        switch module {
-        case .clipboard:
-            clipboardQuery = ""
-        case .calculator:
-            calcExpression = seed ?? ""
-        case .translation:
-            translationSource = seed ?? ""
-        case .json:
-            jsonSource = seed ?? ""
-        case .screenshot:
-            break
-        }
-        textToken += 1
-    }
-
-    /// 执行主操作后关闭（粘贴/复制/翻译完成）。返回后调用方负责完成动作。
+    /// 淡出关闭并销毁窗口。
     func close() {
         #if DEBUG
         HUDDebug.trace("close() level=\(level) dismissing=\(isDismissing)")
@@ -339,14 +227,15 @@ final class HUDRouter {
         }
     }
 
-    /// 关闭动画时长（Reduce Motion 时立即关闭）
-    var dismissDuration: Double {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : Motion.dismissDuration
-    }
-
-    /// 供“动作型关闭”使用：先让出 key 并隐藏面板，再执行动作（粘贴时序的地基）。
+    /// 供"动作型关闭"使用：先让出 key 并隐藏面板，再执行动作（粘贴时序的地基）。
+    ///
+    /// 顺序不可换：`orderOut` 是同步生效的唯一锚点，动作（合成 ⌘V）必须发生在它之后、
+    /// `teardown` 之前 —— 提前拆窗会让动画回调里的窗口对象已经不存在。
     func closeForAction(duration: Double = 0.10, then action: @escaping @MainActor @Sendable () -> Void) {
-        guard level != .hidden, !isDismissing else { return }
+        guard level != .hidden, !isDismissing else {
+            action()
+            return
+        }
         isDismissing = true
         dismissTask?.cancel()
 
@@ -363,11 +252,7 @@ final class HUDRouter {
         }
     }
 
-    /// 立即离场（无动画）后执行动作。
-    ///
-    /// 截图必须走这条：浮窗哪怕半透明也会被拍进去，而“动画时长 + 完成回调 + 兜底定时器”
-    /// 三重时序在真机上并不可靠（动画被系统合并 / 回调迟到时会整条链路哑掉）。
-    /// `orderOut` 是同步生效的，随后立刻抓屏既不入镜，也没有竞态。
+    /// 立即离场（无动画）后执行动作。截图走这条：浮窗半透明也会被拍进去。
     func dismissImmediately(then action: @escaping @MainActor @Sendable () -> Void) {
         guard level != .hidden else {
             action()
@@ -376,22 +261,37 @@ final class HUDRouter {
         dismissTask?.cancel()
         statusTask?.cancel()
         statusMessage = nil
-        isDismissing = false
-        level = .hidden
+        isDismissing = true
         if let panel {
             panel.releaseKeyboard()
             panel.orderOut(nil)
-            panel.resetAfterDismiss()
         }
         action()
+        finishDismiss()
+    }
+
+    /// 同步丢弃当前工具窗（切换工具时用，不带动画）。
+    private func discardCurrentPanel() {
+        if let module = currentModule {
+            controllers[module]?.didLeave(router: self)
+        }
+        panel?.releaseKeyboard()
+        panel?.orderOut(nil)
+        panel = nil
+        presenter?.dismissToolPanel()
+        level = .hidden
     }
 
     private func finishDismiss() {
         statusTask?.cancel()
         statusMessage = nil
+        if let module = currentModule {
+            controllers[module]?.didLeave(router: self)
+        }
         level = .hidden
         isDismissing = false
-        panel?.resetAfterDismiss()
+        panel = nil
+        presenter?.dismissToolPanel()
     }
 
     /// 面板丢失 key：等价于「用户点了别处」，收起浮窗。
@@ -414,73 +314,31 @@ final class HUDRouter {
 
     @discardableResult
     func handle(_ key: HUDKey) -> Bool {
-        switch level {
-        case .hidden:
-            return false
-        case .bar:
-            return handleInBar(key)
-        case .module(let module):
-            if let controller = controllers[module], controller.handle(key, router: self) {
-                return true
-            }
-            switch key {
-            case .tab:
-                cycle(by: 1)
-                return true
-            case .shiftTab:
-                cycle(by: -1)
-                return true
-            case .escape:
-                back()
-                return true
-            case .enter:
-                if module == .screenshot {
-                    onStartScreenshot?()
-                    return true
-                }
-                return false
-            case .command(let character):
-                if let index = Int(character),
-                   orderedModules.indices.contains(index - 1) {
-                    switchTo(orderedModules[index - 1])
-                    return true
-                }
-                return false
-            case .backspace:
-                return handleBackspaceFallback()
-            default:
-                return false
-            }
-        }
-    }
+        guard case .module(let module) = level else { return false }
 
-    private func handleInBar(_ key: HUDKey) -> Bool {
+        // 各控制器优先（↑↓、⌘P、回车粘贴等语义都由它自己定义）。
+        if let controller = controllers[module], controller.handle(key, router: self) {
+            return true
+        }
+
         switch key {
-        case .tab:
-            cycle(by: 1)
-            return true
-        case .shiftTab:
-            cycle(by: -1)
-            return true
-        case .arrowLeft, .arrowRight, .arrowUp, .arrowDown:
-            // 方向键交给输入框自己（移动光标）；切换功能只认 Tab。
-            return false
-        case .enter:
-            // 工具条空态没有输入内容，回车 = 回到第一个功能（与唤起时的落点一致）。
-            switchTo(orderedModules.first ?? .clipboard)
-            return true
         case .escape:
             close()
             return true
-        case .command(let character):
-            if let index = Int(character),
-               orderedModules.indices.contains(index - 1) {
-                switchTo(orderedModules[index - 1])
+        case .enter:
+            // 控制器没接管：动作型工具在这里执行（截图没有浮层，回车 = 开始截图）。
+            if module == .screenshot {
+                presenter?.launchAction(.screenshot)
                 return true
             }
             return false
         case .backspace:
             return handleBackspaceFallback()
+        case .tab, .shiftTab:
+            // Tab 切工具已移除：交还系统（输入框内插入制表符）。
+            return false
+        default:
+            return false
         }
     }
 
@@ -494,33 +352,36 @@ final class HUDRouter {
         return true
     }
 
-    /// 点击面板透明区域：等价于 Esc（按当前层级关闭/返回）。
+    /// 点击浮层内的空白区域：等价于 Esc。
     func clickOutside() {
-        switch level {
-        case .hidden:
-            break
-        case .bar:
-            close()
-        case .module:
-            back()
-        }
+        guard level != .hidden else { return }
+        close()
     }
 
-    // MARK: 面板
-
-    private func showPanel() {
-        guard let panel else { return }
-        // 上一次唤起留下的「失焦待收」不能跨到这一次。
-        focusLossTask?.cancel()
-        panel.positionOnActiveScreen()
-        panel.engageKeyboard()
-        requestFocus()
-    }
+    // MARK: 焦点
 
     func requestFocus() {
         focusToken += 1
         guard let panel, let keyField else { return }
         panel.makeFirstResponder(keyField)
+    }
+
+    private func resetText(for module: ModuleID, seed: String?) {
+        switch module {
+        case .clipboard:
+            clipboardQuery = ""
+        case .calculator:
+            calcExpression = seed ?? ""
+        case .translation:
+            translationSource = seed ?? ""
+        case .json:
+            jsonSource = seed ?? ""
+        case .quickApps:
+            quickAppsQuery = ""
+        case .screenshot, .calendar, .systemMonitor, .weather:
+            break
+        }
+        textToken += 1
     }
 
     // MARK: 状态行提示

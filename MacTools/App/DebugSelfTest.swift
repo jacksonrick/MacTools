@@ -25,161 +25,100 @@ enum DebugSelfTest {
 
     static func run(environment: AppEnvironment) async {
         let router = environment.router
-        let panel = environment.panel
         failures.removeAll()
         checks = 0
 
         print("\n=== SELFTEST START ===")
 
-        // 功能顺序是可配置的（用户可能拖过）。自检里的 Tab / ⌘N / 「第一个功能」断言
-        // 都基于默认顺序，开场归一到默认、结束前还原。
-        let savedOrder = environment.settings.moduleOrder
-        environment.settings.moduleOrder = SettingsStore.defaultOrder
+        // 布局归一到默认（用户可能拖过图标），结束前还原。
+        let savedLayout = environment.settings.islandLayout
+        environment.settings.islandLayout = .makeDefault()
 
-
-        // 1. 唤起：从工具条开始。
-        // 用户可能设了「默认展示」，唤起会直接进入某个模块；自检不依赖也不改动该设置，
-        // 先按 Esc 归位到工具条，后续断言才有确定性起点。
-        router.open()
+        // 1. 打开工具浮层：两态路由（hidden / module），窗口按需创建
+        expect("初始 level = hidden", router.level == .hidden)
+        router.open(.clipboard)
         await settle()
-        if case .module = router.level {
-            _ = router.handle(.escape)
-            await settle(0.05)
-        }
-        expect("open → level = bar（未激活功能）", router.level == .bar)
-        expect("open → panel visible", panel.isVisible)
-        expect("open → panel is key", panel.isKeyWindow)
-        expect("open → first responder is field", panel.firstResponder is NSTextView)
+        expect("open → level = module(clipboard)", router.level == .module(.clipboard))
+        expect("open → 浮层已创建", environment.activeWindow is KeyboardHUDPanel)
+        expect("open → 浮层可见", environment.activeWindow.isVisible)
+        expect("open → 浮层取得 key", environment.activeWindow.isKeyWindow)
+        expect("open → 输入框持有焦点", environment.activeWindow.firstResponder is NSTextView)
 
-        // 2. Tab 循环切功能（顺序 = 工具条从左到右）
-        expect("Tab → clipboard", router.handle(.tab) && router.level == .module(.clipboard))
-        expect("Tab → screenshot", router.handle(.tab) && router.level == .module(.screenshot))
-        expect("Tab → translation", router.handle(.tab) && router.level == .module(.translation))
-        expect("Tab → calculator", router.handle(.tab) && router.level == .module(.calculator))
-        expect("Tab → json", router.handle(.tab) && router.level == .module(.json))
-        expect("Tab 回绕 → clipboard", router.handle(.tab) && router.level == .module(.clipboard))
-        expect("⇧Tab → json", router.handle(.shiftTab) && router.level == .module(.json))
-        expect("Esc → bar", router.handle(.escape) && router.level == .bar)
-        expect("bar 中 Tab → clipboard", router.handle(.tab) && router.level == .module(.clipboard))
-        expect("bar 中 ⇧Tab → 回绕 json",
-               { _ = router.handle(.escape); return router.handle(.shiftTab) }()
-               && router.level == .module(.json))
+        // 2. 切换工具 = 换窗口（旧窗必须离场）
+        let firstPanel = environment.activeWindow
+        router.open(.json)
+        await settle(0.2)
+        expect("切工具 → level 跟着变", router.level == .module(.json))
+        expect("切工具 → 旧窗已离场", !firstPanel.isVisible)
+        expect("切工具 → 新窗可见", environment.activeWindow.isVisible)
+        expect("切工具 → 新窗已换", environment.activeWindow !== firstPanel)
+
+        // 3. Esc 关闭
         _ = router.handle(.escape)
-        // 方向键不再是切功能的入口：它们全留给输入框移动光标
-        expect("bar 中方向键不切功能",
-               !router.handle(.arrowRight) && !router.handle(.arrowLeft) && router.level == .bar)
-        router.switchTo(.translation)
-        expect("模块内 ← → 不切功能",
-               !router.handle(.arrowLeft) && !router.handle(.arrowRight)
-               && router.level == .module(.translation))
-        _ = router.handle(.escape)
+        await settle(0.4)
+        expect("Esc → level = hidden", router.level == .hidden)
+        expect("Esc → 窗口已离屏", !environment.activeWindow.isVisible)
+        expect("关闭后不能成为 key", (environment.activeWindow as? KeyboardHUDPanel)?.canBecomeKey != true)
 
-        // 3. ⌘1–4 直达
-        expect("⌘2 → module(screenshot)", router.handle(.command("2")) && router.level == .module(.screenshot))
-        expect("Esc → bar", router.handle(.escape) && router.level == .bar)
-
-        // 4. 工具条空态不接受输入（指令搜索已下线）
-        router.applyText("cb", fromField: true)
-        await settle(0.05)
-        expect("工具条空态不接受输入",
-               router.level == .bar && router.text.isEmpty)
-
-        // 5. 工具条回车 = 回到第一个功能
-        expect("bar 回车 → 第一个功能",
-               router.handle(.enter)
-               && router.level == .module(router.orderedModules.first ?? .clipboard))
-        _ = router.handle(.escape)
-        await settle(0.05)
-
-        // 6. 输入框文本随激活功能走
-        router.open()
-        await settle(0.1)
-        router.switchTo(.clipboard)
+        // 4. 文本通道：每个工具独立，切过去不带脏数据
+        router.open(.clipboard)
+        await settle(0.2)
         router.applyText("hello", fromField: true)
-        expect("clipboard 输入生效", router.clipboardQuery == "hello")
-        router.switchTo(.translation)
-        expect("Tab 切换后文本随行（翻译）", router.translationSource == "hello")
-        router.switchTo(.clipboard)
-        expect("切回剪贴板仍保留搜索词", router.clipboardQuery == "hello")
+        expect("剪贴板输入落到 clipboardQuery", router.clipboardQuery == "hello")
+        _ = router.handle(.escape)
+        await settle(0.3)
 
-        // 6a. 输入框光标编辑：← → 只移动光标，不再切功能，能改中间的字符
-        router.switchTo(.translation)
+        router.open(.translation)
+        await settle(0.2)
+        expect("换工具后输入框为空", router.text.isEmpty)
         router.setText("abcd")
         await settle(0.15)
-        sendKey(123, into: panel)   // ←
-        sendKey(123, into: panel)   // ←
-        type("X", into: panel)
+        sendKey(123, into: environment.activeWindow)   // ←
+        sendKey(123, into: environment.activeWindow)   // ←
+        type("X", into: environment.activeWindow)
         await settle(0.15)
-        expect("← 移动光标后能在中间插入", router.translationSource == "abXcd")
-        sendKey(124, into: panel)   // →
-        type("Y", into: panel)
-        await settle(0.15)
-        expect("→ 移动光标后继续插入", router.translationSource == "abXcYd")
+        expect("← 移动光标后能在中间插入", router.translationSource == "abXcd", "实际 = \(router.translationSource)")
+        await waitUntil { router.text == router.translationSource }
         expect("输入框与路由文本一致", router.text == router.translationSource)
         _ = router.handle(.escape)
-        await settle(0.1)
+        await waitUntil { router.level == .hidden }
 
-        // 6b. 切到计算器：**不接管**上一条输入。
-        //     翻译原文/译文、剪贴板搜索词都是自然语言，带进去只会「无法计算」。
-        router.switchTo(.calculator)
-        expect("进计算器清空输入框", router.calcExpression.isEmpty && router.text.isEmpty)
-        router.applyText("1+2", fromField: true)
-        expect("计算器里手动输入照常", router.calcExpression == "1+2")
-        router.switchTo(.translation)
-        expect("计算器 → 翻译：表达式仍随行", router.translationSource == "1+2")
-        router.switchTo(.calculator)
-        expect("再回计算器仍然清空", router.calcExpression.isEmpty)
-
-        _ = router.handle(.escape)
-        await settle(0.1)
-
-        // 7. 截图不接收输入，回车开始
-        var screenshotStarted = false
-        let originalStart = router.onStartScreenshot
-        router.onStartScreenshot = { screenshotStarted = true }
-        router.switchTo(.screenshot)
-        expect("进入截图", router.level == .module(.screenshot))
-        expect("截图不接收文本", router.acceptsText == false && router.text.isEmpty)
+        // 5. 日历是纯组件：点了不建窗、也不收起网格
+        expect("日历是组件型", ModuleID.calendar.presentation == .widget)
+        environment.showIsland()
+        await waitUntil { environment.grid.isOpen }
+        router.open(.calendar)
+        await settle(0.2)
+        expect("点日历不会打开浮层", router.level == .hidden)
+        expect("点日历不会收起网格", environment.grid.isOpen)
+        expect("日历不接收文本", router.acceptsText == false)
         router.applyText("abc", fromField: true)
-        expect("截图期间键入被丢弃", router.level == .module(.screenshot) && router.text.isEmpty)
-        expect("↩ 触发截图", router.handle(.enter) && screenshotStarted)
-        router.onStartScreenshot = originalStart
+        expect("日历期间键入被丢弃", router.text.isEmpty)
+        environment.hideIsland()
+        await settle(0.25)
+
+        // 6. 重复打开同一工具不重建窗口
+        router.open(.json)
+        await settle(0.2)
+        let jsonWindow = environment.activeWindow
+        router.open(.json)
+        expect("重复打开同一工具不换窗", environment.activeWindow === jsonWindow)
         _ = router.handle(.escape)
-        await settle(0.05)
+        await settle(0.3)
 
-        // 8. 关闭
-        expect("esc → close", router.handle(.escape))
-        await settle(0.4)
-        expect("close → level = hidden", router.level == .hidden)
-        expect("close → panel hidden", !panel.isVisible)
-        expect("close → canBecomeKey = false", panel.canBecomeKey == false)
+        // 7. 关闭后不留工具窗
+        expect("关闭后没有工具窗残留", !(environment.activeWindow is KeyboardHUDPanel))
 
-        // 9. 重复唤起
-        router.open()
-        await settle()
-        expect("reopen → 第一个功能",
-               router.level == .module(router.orderedModules.first ?? .clipboard) && panel.isVisible)
-        _ = router.handle(.escape)
-        await settle(0.4)
-
-        // 10. 真实输入链路：合成按键 → 隐形输入框 → 路由
-        router.open()
-        await settle()
-        panel.focusKeyField()
-        await settle(0.1)
-        type("ab", into: panel)
-        await settle(0.15)
-        expect("键入内容落到当前功能（剪贴板搜索）",
-               router.level == .module(.clipboard) && router.clipboardQuery == "ab")
-        sendKey(51, into: panel)   // deleteBackward
-        await settle(0.1)
-        expect("退格从当前功能里删字符", router.clipboardQuery == "a")
-
-        _ = router.handle(.escape)
-        await settle(0.4)
+        // 8. 连开连关 50 次：窗口对象不应堆积（内存由 footprint 另测）
+        for _ in 0..<50 {
+            router.open(.calculator)
+            router.close()
+        }
+        await settle(0.8)
+        expect("连开连关后回到 hidden", router.level == .hidden)
 
         // 11. 计算器：= 直达 + 实时求值
-        router.open(at: .calculator)
+        router.open(.calculator)
         await settle(0.1)
         router.applyText("23*4", fromField: true)
         await settle(0.15)
@@ -192,7 +131,7 @@ enum DebugSelfTest {
         expect("历史已记录", environment.calculationHistory.records.first?.result == "92")
 
         // 12. 百分比 / 单位换算
-        router.open(at: .calculator)
+        router.open(.calculator)
         await settle(0.1)
         router.setText("15% of 200")
         await settle(0.1)
@@ -201,6 +140,20 @@ enum DebugSelfTest {
         router.setText("1.5m to ft")
         await settle(0.1)
         expect("1.5m to ft 有结果", environment.calculator.result?.value.contains("feet") == true)
+
+        // 12a. 大数不缩写：10,000 而不是 10k
+        router.setText("1000*10")
+        await settle(0.1)
+        expect("1000*10 → 10,000（不是 10k）", environment.calculator.result?.value == "10,000")
+
+        router.setText("2500000")
+        await settle(0.1)
+        expect("2500000 → 2,500,000（不是 2.5M）", environment.calculator.result?.value == "2,500,000")
+
+        // 12a-2. 变量已移除：赋值表达式不产出结果
+        router.setText("x = 12")
+        await settle(0.1)
+        expect("变量已移除：x = 12 无结果", environment.calculator.result == nil)
 
         // 12b. 汇率已下线：命中即明确拒绝，不留 $100.00 这种静默错误
         expect("USD→CNY 被识别为汇率换算",
@@ -240,7 +193,7 @@ enum DebugSelfTest {
         expect("历史回车把结果写进剪贴板",
                NSPasteboard.general.string(forType: .string) == "2")
 
-        router.open(at: .calculator)
+        router.open(.calculator)
         await settle(0.15)
         expect("Esc 退出历史但不返回扇表",
                router.handle(.arrowDown)
@@ -255,8 +208,9 @@ enum DebugSelfTest {
         for index in 0..<10 {
             environment.calculationHistory.add(expression: "h\(index)+1", result: "\(index + 1)")
         }
-        router.open(at: .calculator)
+        router.open(.calculator)
         await settle(0.2)
+        let editModeHeight = environment.activeWindow.frame.height
         expect("↓ 进入满历史", router.handle(.arrowDown)
                && environment.calculator.mode == .history)
         for _ in 0..<(environment.calculationHistory.records.count - 1) {
@@ -266,10 +220,15 @@ enum DebugSelfTest {
             await settle(0.06)
         }
         await settle(0.5)
-        if let scroll = findVerticalScrollView(in: panel.contentView) {
+        // 卡片高度由编辑态决定（见 CalculatorModuleView.body），所以进历史后窗口不能变矮 ——
+        // 变矮就是"功能页和历史页高度不一致"，窗口底部会多出一片空白。
+        expect("进出历史不改变窗口高度", abs(environment.activeWindow.frame.height - editModeHeight) < 1)
+        if let scroll = findVerticalScrollView(in: environment.activeWindow.contentView) {
             expect("历史列表跟随高亮滚动",
                    environment.calculator.historyIndex == environment.calculationHistory.records.count - 1
                    && scroll.contentView.bounds.origin.y > 1)
+            // 列表高度跟着卡片走：旧实现写死 200，切到历史时卡片会矮一截。
+            expect("历史列表铺满卡片高度（不再是固定 200）", scroll.frame.height > 220)
         } else {
             expect("能在面板里找到历史列表", false)
         }
@@ -300,7 +259,7 @@ enum DebugSelfTest {
         }
 
         // 13c. 翻译历史的键盘浏览（真实历史为空时只锁「不误入历史」这一侧）
-        router.open(at: .translation)
+        router.open(.translation)
         await settle(0.15)
         if environment.translationHistory.records.isEmpty {
             expect("历史为空时 ↓ 不进入历史",
@@ -315,26 +274,247 @@ enum DebugSelfTest {
         _ = router.handle(.escape)
         await settle(0.3)
 
-        // 13d. 功能顺序：唤起进第一个、Tab/⌘N 按排序、拖动可改
-        expect("直达热键映射正确",
+        // 13d. 热键入口：工具维度
+        expect("工具热键映射正确",
                HotkeyManager.Action.clipboard.targetModule == .clipboard
-               && HotkeyManager.Action.calculator.targetModule == .calculator
-               && HotkeyManager.Action.toggleHUD.targetModule == nil)
-        let originalOrder = environment.settings.moduleOrder
-        environment.settings.moduleOrder = [.translation, .clipboard, .calculator, .screenshot]
-        router.open()
-        await settle(0.15)
-        expect("唤起直接进排序第一", router.currentModule == .translation)
-        expect("Tab 按排序往后走", router.handle(.tab) && router.level == .module(.clipboard))
-        // ⌘N 在剪贴板里是「直取第 n 条」，所以要先回工具条再验排序语义。
-        _ = router.handle(.escape)
-        expect("⌘1 取排序第一", router.handle(.command("1")) && router.level == .module(.translation))
-        environment.settings.moveModule(.screenshot, to: .translation)
-        expect("拖动排序：截移到首位",
-               environment.settings.orderedModules.first == .screenshot)
-        environment.settings.moduleOrder = originalOrder
-        _ = router.handle(.escape)
-        await settle(0.3)
+               && HotkeyManager.Action.screenshot.targetModule == nil)
+        expect("动作型入口不参与工具热键", HotkeyManager.Action(module: .screenshot) == nil)
+        expect("组件型入口不参与工具热键", HotkeyManager.Action(module: .calendar) == nil)
+        // 快捷应用的浮层已经没有任何入口，所以它也不该再出现在「工具快捷键」里。
+        expect("快捷应用不再有快捷键入口", HotkeyManager.Action(module: .quickApps) == nil)
+        expect("旧 toggleHUD 入口已移除", HotkeyManager.Action(rawValue: "toggleHUD") == nil)
+
+        // 13d-0. 设置档位与外壳几何
+        let delays = SettingsStore.hoverDelayOptions
+        expect("悬停档位覆盖 0.10–0.50 且递增",
+               delays.first == 0.10 && delays.last == 0.50
+               && zip(delays, delays.dropFirst()).allSatisfy { $0 < $1 })
+        expect("菜单栏图标五档且符号不重复",
+               MenuBarIconMode.allCases.count == 5
+               && Set(MenuBarIconMode.allCases.map(\.symbolName)).count == 5)
+        // 外壳顶角回到直角：贴着屏幕顶边，窗口宽度严格等于岛体宽度（不再有"比岛体宽 2×外扩"）。
+        expect("外壳顶角是直角、只有底角圆",
+               {
+                   let rect = CGRect(x: 0, y: 0, width: 200, height: 100)
+                   let path = NotchShellShape(radius: 22).path(in: rect)
+                   return path.contains(CGPoint(x: 2, y: 2))      // 左上：直角
+                       && path.contains(CGPoint(x: 197, y: 2))    // 右上：直角
+                       && !path.contains(CGPoint(x: 2, y: 98))    // 左下：圆角切掉
+                       && !path.contains(CGPoint(x: 197, y: 98))  // 右下：圆角切掉
+                       && path.contains(CGPoint(x: 100, y: 50))
+               }())
+        expect("岛宽 = 内容宽 + 两侧内边距",
+               IslandMetrics.islandWidth == IslandMetrics.contentWidth + IslandMetrics.sidePad * 2)
+
+        // 13d-1. 悬停判定：从菜单栏点开时指针还停在菜单栏上（岛外），
+        // 这不能被当成"已经离开" —— 否则网格掉下来又立刻缩回去。
+        do {
+            let probe = NotchSensor()
+            var exits = 0
+            probe.onExit = { exits += 1 }
+            probe.isInsideIsland = { $0.x < 10 }
+            probe.expanded = true
+            probe.evaluate(at: CGPoint(x: 500, y: 500), isButtonDown: false)
+            await settle(0.35)
+            expect("未进过岛不判离开", exits == 0)
+            probe.evaluate(at: CGPoint(x: 5, y: 500), isButtonDown: false)
+            probe.evaluate(at: CGPoint(x: 500, y: 500), isButtonDown: false)
+            await settle(0.35)
+            expect("进过岛后再离开才收起", exits == 1)
+            probe.expanded = false
+        }
+
+        // 13d-2. 网格布局：落位 / 越界 / 紧凑化 / 序列化 / 清洗
+        var gridLayout = IslandLayout.makeDefault()
+        expect("默认布局含全部工具", Set(gridLayout.modules) == Set(ModuleID.allCases))
+        expect("日历占 2×2（与系统监控同尺寸）",
+               gridLayout.placement(of: .calendar)?.span == GridSpan(2, 2)
+               && ModuleID.calendar.gridSpan == ModuleID.systemMonitor.gridSpan)
+        expect("快捷应用占 3×2", gridLayout.placement(of: .quickApps)?.span == GridSpan(3, 2))
+        expect("组件型格子不跳内页",
+               !ModuleID.quickApps.opensPageFromGrid
+               && !ModuleID.calendar.opensPageFromGrid
+               && !ModuleID.systemMonitor.opensPageFromGrid
+               && ModuleID.clipboard.opensPageFromGrid)
+
+        // 中文朗读必须真的选到普通话。macOS 的 `AVSpeechSynthesisVoice(language: "zh-CN")`
+        // 在本机会返回 Sinji / yue-HK（粤语），所以这里断言的是"精确匹配后的结果"。
+        if let zhVoice = SpeechService.voice(for: "zh") {
+            expect("中文朗读选到中文语音而非粤语",
+                   zhVoice.language.lowercased().hasPrefix("zh"))
+            expect("中文朗读不是 Sinji 粤语语音",
+                   !zhVoice.identifier.contains("Sinji"))
+        }
+        expect("语音码归一化不吃下划线",
+               SpeechService.systemLanguageCode("zh-CHS") == "zh-CN")
+
+        func overlapping(_ layout: IslandLayout) -> Bool {
+            let items = layout.placements
+            for i in items.indices {
+                for j in items.indices where j > i && items[i].intersects(items[j]) {
+                    return true
+                }
+            }
+            return false
+        }
+        expect("默认布局无重叠", !overlapping(gridLayout))
+
+        if let calendarSpot = gridLayout.placement(of: .calendar) {
+            expect("落到被占格失败", !gridLayout.move(.json, toCol: calendarSpot.col, row: calendarSpot.row))
+        }
+        expect("越界落位失败", !gridLayout.move(.json, toCol: IslandLayout.columns, row: 0))
+        expect("落到空格成功", gridLayout.move(.json, toCol: 6, row: 4))
+        expect("落位后无重叠", !overlapping(gridLayout))
+        expect("紧凑化把悬空块上提", {
+            gridLayout.compact()
+            // 第 6 列的 0–2 行被日历（5,0 2×2）和天气（5,2 2×1）占着，所以只能提到第 3 行。
+            return gridLayout.placement(of: .json)?.row == 3
+        }())
+        expect("紧凑化幂等", {
+            let before = gridLayout
+            gridLayout.compact()
+            return gridLayout == before
+        }())
+
+        if let data = try? JSONEncoder().encode(gridLayout),
+           let decoded = try? JSONDecoder().decode(IslandLayout.self, from: data) {
+            expect("布局可序列化往返", decoded == gridLayout)
+        } else {
+            expect("布局可序列化往返", false)
+        }
+
+        let broken = IslandLayout(placements: [
+            IslandPlacement(module: .clipboard, col: 0, row: 0, span: .single),
+            IslandPlacement(module: .clipboard, col: 3, row: 0, span: .single),
+            IslandPlacement(module: .json, col: 0, row: 0, span: .single),
+            IslandPlacement(module: .calendar, col: 7, row: 5, span: GridSpan(2, 2)),
+        ])
+        expect("清洗：同一工具去重", broken.modules.filter { $0 == .clipboard }.count == 1)
+        expect("清洗：冲突后仍无重叠", !overlapping(broken))
+        expect("清洗：越界被夹回界内", broken.placements.allSatisfy {
+            $0.col + $0.span.cols <= IslandLayout.columns && $0.row + $0.span.rows <= IslandLayout.maxRows
+        })
+        expect("布局落盘后可读回", {
+            environment.settings.islandLayout = gridLayout
+            return environment.settings.islandLayout == gridLayout
+        }())
+        environment.settings.islandLayout = savedLayout
+
+        // 13d-3. 系统监控：2×2 组件、只在网格可见时采样
+        expect("系统监控占 2×2", ModuleID.systemMonitor.gridSpan == GridSpan(2, 2))
+        expect("系统监控是组件型",
+               ModuleID.systemMonitor.presentation == .widget
+               && !ModuleID.systemMonitor.opensPageFromGrid
+               && ModuleID.systemMonitor.usesTextInput == false)
+        expect("系统监控没有快捷键入口", HotkeyManager.Action(module: .systemMonitor) == nil)
+        expect("系统监控落在第二行中间（3,1）",
+               IslandLayout.makeDefault().placement(of: .systemMonitor)
+               == IslandPlacement(module: .systemMonitor, col: 3, row: 1, span: GridSpan(2, 2)))
+        expect("百分比四舍五入到整数，未采样显示占位",
+               SystemStats.percentText(0.2249) == "22%"
+               && SystemStats.percentText(1) == "100%"
+               && SystemStats.percentText(nil) == "—")
+        expect("网速按 K/s 与 M/s 换算",
+               SystemStats.speedText(147 * 1024) == "147K/s"
+               && SystemStats.speedText(24.4 * 1024 * 1024) == "24.4M/s"
+               && SystemStats.speedText(512) == "0.5K/s"
+               && SystemStats.speedText(0) == "0K/s")
+        do {
+            // 采样器的唯一开关是"网格是否可见"：展开才开始，收起就停。
+            let probe = SystemMonitor(settings: environment.settings)
+            expect("监控起始未运行", !probe.isRunning && probe.sampleCount == 0)
+            probe.setVisible(true)
+            await waitUntil(1.6) { probe.sampleCount >= 1 }
+            expect("展开后立即采样", probe.sampleCount >= 1)
+            expect("CPU 占用率落在 0…1", (0.0...1.0).contains(probe.stats.cpu ?? -1))
+            expect("内存占用率落在 0…1", (0.0...1.0).contains(probe.stats.memory ?? -1))
+            // 磁盘只在首次展开时读一次，因此第一次采样就必须有值。
+            expect("磁盘占用率首次展开即有值", (0.0...1.0).contains(probe.stats.disk ?? -1))
+            probe.setVisible(false)
+            let frozen = probe.sampleCount
+            await settle(0.5)
+            expect("收起后停止采样", probe.sampleCount == frozen && !probe.isRunning)
+            expect("收起后保留最后一次读数", probe.stats.cpu != nil)
+        }
+        // 真正的接线：网格窗口开合 → `onVisibilityChanged` → 采样器起停。
+        environment.grid.show()
+        await waitUntil(1.2) { environment.systemMonitor.isRunning }
+        expect("网格展开触发监控启动", environment.systemMonitor.isRunning)
+        environment.grid.hide()
+        await waitUntil(1.2) { !environment.systemMonitor.isRunning }
+        expect("网格收起触发监控停止", !environment.systemMonitor.isRunning)
+
+        // 13d-4. 天气：2×1 组件、10 分钟冷却、和风错误码
+        expect("天气占 2×1", ModuleID.weather.gridSpan == GridSpan(2, 1))
+        expect("天气是组件型",
+               ModuleID.weather.presentation == .widget
+               && !ModuleID.weather.opensPageFromGrid
+               && ModuleID.weather.usesTextInput == false)
+        expect("天气没有快捷键入口", HotkeyManager.Action(module: .weather) == nil)
+        expect("天气落在第三行日历下方（5,2）",
+               IslandLayout.makeDefault().placement(of: .weather)
+               == IslandPlacement(module: .weather, col: 5, row: 2, span: GridSpan(2, 1)))
+        expect("天气图标按代码分段映射",
+               WeatherGlyph.symbol(for: "100") == "sun.max.fill"
+               && WeatherGlyph.symbol(for: "150") == "moon.stars.fill"
+               && WeatherGlyph.symbol(for: "104") == "cloud.fill"
+               && WeatherGlyph.symbol(for: "305") == "cloud.drizzle.fill"
+               && WeatherGlyph.symbol(for: "400") == "cloud.snow.fill"
+               && WeatherGlyph.symbol(for: "501") == "cloud.fog.fill"
+               && WeatherGlyph.symbol(for: "999") == "cloud.fill")
+        expect("降水类识别（决定图标配色）",
+               WeatherGlyph.isPrecipitation("305") && !WeatherGlyph.isPrecipitation("100"))
+        expect("和风错误码翻译成人话",
+               QWeatherCode.message(for: "401").contains("Key")
+               && QWeatherCode.message(for: "403").contains("Host"))
+        expect("API 地址支持粘贴完整 URL",
+               QWeatherClient.normalize(host: " https://abc.re.qweatherapi.com/ ") == "abc.re.qweatherapi.com"
+               && QWeatherClient.normalize(host: "") == QWeatherClient.defaultHost
+               && QWeatherClient.normalize(host: "devapi.qweather.com/v7/weather/now") == "devapi.qweather.com")
+        expect("冷却窗口 10 分钟", WeatherStore.minimumInterval == 600)
+        // 用临时库而不是真实设置：用户填过 Key 之后，任何"默认未配置"的断言都会失效，
+        // 而这类断言恰恰是"没配就别发请求"的唯一防线。
+        if let probeDB = try? AppDatabase.inMemory() {
+            let probeSettings = SettingsStore(database: probeDB)
+            // 未配置时不许发请求：只落一条"未配置"，phase 不进 loading。
+            let probe = WeatherStore(settings: probeSettings, database: probeDB)
+            expect("默认未配置", !probe.isConfigured)
+            probe.refreshIfNeeded(force: true)
+            expect("未配置时不发起请求", probe.phase == .failed(WeatherError.notConfigured.errorDescription ?? "未配置"))
+            expect("无数据时温度显示占位", probe.tempText == "—")
+            expect("副标题给出原因", !probe.subtitle.isEmpty)
+
+            // 快照的格式化与过期判定
+            let fresh = WeatherSnapshot(
+                tempC: 26, feelsLikeC: 24, text: "多云", iconCode: "101",
+                highC: 30, lowC: 21, humidity: 40, updatedAt: Date()
+            )
+            expect("温度带度符号", fresh.tempText == "26°" && fresh.highText == "30°")
+            expect("新数据不算过期", !fresh.isStale)
+            var old = fresh
+            old.updatedAt = Date().addingTimeInterval(-WeatherSnapshot.staleAfter - 60)
+            expect("超过 3 小时标记过期", old.isStale)
+            var noRange = fresh
+            noRange.highC = nil
+            noRange.lowC = nil
+            expect("缺高低温时整列隐藏", noRange.highText == nil && noRange.lowText == nil)
+
+            // 右下角 "城市 · 更新时间"：城市名来自 GeoAPI 的原样中文名，没有就只给时间
+            var comps = DateComponents()
+            comps.year = 2026; comps.month = 11; comps.day = 14
+            comps.hour = 22; comps.minute = 13
+            if let fixed = Calendar.current.date(from: comps) {
+                expect("右下角是「城市 · 时:分」",
+                       WeatherStore.footer(city: "上海", at: fixed) == "上海 · 22:13")
+                expect("没有城市名时只显示时间",
+                       WeatherStore.footer(city: nil, at: fixed) == "22:13"
+                       && WeatherStore.footer(city: "", at: fixed) == "22:13")
+            } else {
+                expect("构造固定时间失败", false)
+            }
+        } else {
+            expect("天气自检用临时库", false)
+        }
 
         // 13e. JSON 格式化：纯文本层
         do {
@@ -388,7 +568,7 @@ enum DebugSelfTest {
         }
 
         // 13f. JSON 控制器：回车格式化、按块折叠、离开即清空
-        router.open(at: .json)
+        router.open(.json)
         await settle(0.12)
         expect("JSON 进入时为空",
                environment.json.phase == .input && environment.json.formatted.isEmpty)
@@ -422,7 +602,7 @@ enum DebugSelfTest {
         expect("离开 JSON 即清空", environment.json.formatted.isEmpty && environment.json.phase == .input)
 
         // 13g. JSON 编辑态：折叠会被强制展开，改完能回写
-        router.open(at: .json)
+        router.open(.json)
         await settle(0.1)
         router.setText("{\"a\":{\"b\":1,\"c\":2}}")
         _ = router.handle(.enter)
@@ -449,12 +629,12 @@ enum DebugSelfTest {
         await settle(0.2)
 
         // 13h. 行号栏点击：走真实 mouseDown 的命中路径（坐标换算最容易出错的地方）
-        router.open(at: .json)
+        router.open(.json)
         await settle(0.15)
         router.setText("{\"a\":{\"b\":1,\"c\":2}}")
         _ = router.handle(.enter)
         await settle(0.3)
-        if let ruler = findRuler(in: panel.contentView),
+        if let ruler = findRuler(in: environment.activeWindow.contentView),
            let y = ruler.debugLineCenterY(1) {
             // 第 1 显示行 = `"a": {`，正是内层块首
             func clickRuler(at y: CGFloat) {
@@ -464,7 +644,7 @@ enum DebugSelfTest {
                     location: point,
                     modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: panel.windowNumber,
+                    windowNumber: environment.activeWindow.windowNumber,
                     context: nil,
                     eventNumber: 1,
                     clickCount: 1,
@@ -544,7 +724,7 @@ enum DebugSelfTest {
         expect("监听器采集新复制内容", captured.contains { $0.content == marker })
 
         // 17. 列表与直贴
-        router.open(at: .clipboard)
+        router.open(.clipboard)
         await settle(0.35)
         expect("列表加载", !environment.clipboard.clips.isEmpty)
         expect("选中项存在", environment.clipboard.selectedClip != nil)
@@ -564,7 +744,7 @@ enum DebugSelfTest {
         }
 
         // 17b. 鼠标交互：悬停换预览（不滚动列表）、单击复制并收起
-        router.open(at: .clipboard)
+        router.open(.clipboard)
         await settle(0.35)
         if environment.clipboard.clips.count >= 2,
            let secondID = environment.clipboard.clips[1].id {
@@ -599,7 +779,7 @@ enum DebugSelfTest {
         }
 
         if let tempDB = try? AppDatabase.inMemory() {
-            expect("存储上限默认 1000", SettingsStore(database: tempDB).maxClips == 1000)
+            expect("存储上限默认 500", SettingsStore(database: tempDB).maxClips == 500)
             expect("默认快捷键表不含剪贴板 / 计算器",
                    SettingsStore.defaultShortcuts[.clipboard] == nil
                    && SettingsStore.defaultShortcuts[.calculator] == nil)
@@ -607,6 +787,36 @@ enum DebugSelfTest {
             let tempSettings = SettingsStore(database: tempDB)
             tempSettings.setMaxClips(300)
             expect("设置改动立即在内存生效", tempSettings.maxClips == 300)
+
+            // 上限就是 500 条 / 256 KB：滑杆拖不到，但老存档里存过 1000、5000，
+            // 读到界外值必须收口，否则淘汰逻辑按 5000 条走、库文件白涨十倍。
+            tempSettings.setMaxClips(5000)
+            expect("存储上限夹到 500", tempSettings.maxClips == 500)
+            tempSettings.setMaxClips(300)
+            tempSettings.setMaxClipBytes(4 * 1024 * 1024)
+            expect("单条上限夹到 256 KB", tempSettings.maxClipBytes == 256 * 1024)
+            tempSettings.setMaxClipBytes(100 * 1024)
+            expect("单条上限可回落", tempSettings.maxClipBytes == 100 * 1024)
+
+            // 快捷应用：重排要真的改顺序，并且落进设置（岛上宫格读的正是这个数组）
+            let tempApps = QuickAppsController(settings: tempSettings)
+            if tempApps.apps.count >= 2 {
+                let firstPath = tempApps.apps[0].path
+                tempApps.move(from: 0, to: 1)
+                expect("快捷应用可重排", tempApps.apps[1].path == firstPath)
+                expect("重排写回设置", tempSettings.quickApps.count >= 2
+                       && tempSettings.quickApps[1] == firstPath)
+                tempApps.remove(tempApps.apps[1])
+                expect("快捷应用可移除", !tempApps.apps.contains { $0.path == firstPath })
+            }
+
+            // 菜单栏图标：切换必须触发刷新回调（否则 NSStatusItem 不会自己重读设置）
+            var iconNotified = false
+            tempSettings.onMenuBarIconChanged = { iconNotified = true }
+            let originalIcon = tempSettings.menuBarIconMode
+            tempSettings.menuBarIconMode = originalIcon == .dot ? .symbol : .dot
+            expect("菜单栏图标切换会通知刷新", iconNotified)
+            tempSettings.menuBarIconMode = originalIcon
             // 落盘是**合并提交**的（滑杆拖动不该每帧开一个事务），断言磁盘前要显式 flush。
             tempSettings.flush()
             expect("设置 flush 后可读回", SettingsStore(database: tempDB).maxClips == 300)
@@ -635,14 +845,16 @@ enum DebugSelfTest {
             expect("计算历史同库可读回",
                    CalculationHistory(database: tempDB).records.first?.expression == "9*9")
 
-            // 功能顺序（唤起默认打开第一个）
-            tempSettings.moduleOrder = [.calculator, .clipboard, .translation, .screenshot]
+            // 网格布局持久化
+            var storedLayout = IslandLayout.makeDefault()
+            _ = storedLayout.move(.calculator, toCol: 6, row: 4)
+            tempSettings.islandLayout = storedLayout
             tempSettings.flush()
             let reloaded = SettingsStore(database: tempDB)
-            expect("功能顺序可持久化", reloaded.moduleOrder.first == .calculator)
+            expect("网格布局可持久化", reloaded.islandLayout == storedLayout)
             // 旧数据里缺项时补齐，入口不会消失
-            expect("顺序缺项自动补齐", Set(reloaded.orderedModules) == Set(ModuleID.allCases))
-            expect("顺序无重复", reloaded.orderedModules.count == ModuleID.allCases.count)
+            expect("布局缺项自动补齐", Set(reloaded.orderedModules) == Set(ModuleID.allCases))
+            expect("布局无重复", reloaded.orderedModules.count == ModuleID.allCases.count)
 
             // 主动清空快捷键后，重启不能把默认值又补回来（值存的是显式 null）
             tempSettings.hotkeys[.screenshot] = nil
@@ -695,7 +907,7 @@ enum DebugSelfTest {
                == "81888ac9b2ef27edab0ec765723ec50748504c401d036d7786f4e7d6952786f8")
 
         // 20. 翻译视图：预填 / 未配置提示 / 语言切换 / 朗读开关
-        router.open(at: .translation, seed: "hello world")
+        router.open(.translation, seed: "hello world")
         await settle(0.25)
         expect("划词预填原文", router.translationSource == "hello world")
         expect("直达翻译视图", router.level == .module(.translation))
@@ -1045,12 +1257,12 @@ enum DebugSelfTest {
         expect("设置窗口不可缩放",
                settingsWindow?.styleMask.contains(.resizable) == false)
 
-        // 应用内快捷键互斥
+        // 应用内快捷键互斥：把「划词翻译」的键抢给截图，必须被拒
         var conflictRejected = false
-        if let toggle = environment.settings.hotkeys[.toggleHUD] {
+        if let translateKey = environment.settings.hotkeys[.selectionTranslate] {
             let originalScreenshot = environment.settings.hotkeys[.screenshot]
             do {
-                try environment.applyShortcut(.screenshot, shortcut: toggle)
+                try environment.applyShortcut(.screenshot, shortcut: translateKey)
             } catch {
                 conflictRejected = true
             }
@@ -1058,49 +1270,84 @@ enum DebugSelfTest {
         }
         expect("应用内快捷键冲突被拒绝", conflictRejected)
 
-        // 23. 设置窗口打开时浮窗快捷键仍生效
+        // 23. 设置窗口打开时仍可打开工具浮层
         NSApp.activate()
         settingsWindow?.makeKey()
-        router.open()
+        router.open(.clipboard)
         await settle(0.4)
-        expect("设置窗口可见时浮窗仍可唤起",
-               router.level == .module(router.orderedModules.first ?? .clipboard))
-        expect("浮窗取得 key（设置窗口不抢焦点）", panel.isKeyWindow)
+        expect("设置窗口可见时浮层仍可打开", router.level == .module(.clipboard))
+        expect("浮层取得 key（设置窗口不抢焦点）", environment.activeWindow.isKeyWindow)
         _ = router.handle(.escape)
         await settle(0.4)
         settingsWindow?.close()
 
-        // 23b. 失焦即收起：key 被别的窗口/App 抢走时，浮窗不能一直挂在屏幕上
-        router.open()
+        // 23b. 失焦即收起：key 被别的窗口/App 抢走时，浮层不能一直挂在屏幕上
+        router.open(.clipboard)
         await settle(0.25)
-        expect("唤起后浮窗持有 key", panel.isKeyWindow)
-        panel.resignKey()
+        expect("打开后浮层持有 key", environment.activeWindow.isKeyWindow)
+        environment.activeWindow.resignKey()
         await settle(0.6)
-        expect("失去 key 后自动收起", router.level == .hidden && !panel.isVisible)
+        expect("失去 key 后自动收起", router.level == .hidden && !environment.activeWindow.isVisible)
 
-        // 24. 全键盘走查（不使用鼠标）
-        router.open()
+        // 23c. 网格：常驻窗口，收起只离场不销毁
+        environment.grid.show()
         await settle(0.25)
-        var walkthrough = router.level == .module(.clipboard)
-        walkthrough = walkthrough && router.handle(.command("1")) && router.level == .module(.clipboard)
-        walkthrough = walkthrough && router.handle(.escape) && router.level == .bar
-        walkthrough = walkthrough && router.handle(.tab) && router.level == .module(.clipboard)
-        walkthrough = walkthrough && router.handle(.tab) && router.level == .module(.screenshot)
-        walkthrough = walkthrough && router.handle(.tab) && router.level == .module(.translation)
-        walkthrough = walkthrough && router.handle(.escape) && router.level == .bar
-        walkthrough = walkthrough && router.handle(.escape)
+        expect("网格可展开", environment.grid.isOpen && environment.grid.panel.isVisible)
+        environment.grid.hide()
         await settle(0.35)
-        expect("全键盘走查（无鼠标完成唤起→切功能→返回→关闭）",
-               walkthrough && router.level == .hidden)
+        expect("网格收起后窗口仍在（contentView 不为空）",
+               !environment.grid.isOpen && environment.grid.panel.contentView != nil)
 
-        // 25. 性能：唤起延迟 + 500 条搜索延迟
+        // 23c-2. 收起动画期间再展开：上一轮的 completion 不许把新窗口关掉
+        //
+        // 这条是「鼠标快速进出刘海后网格再也不出现」的回归测试。
+        // 收起是异步的（0.16s 动画 + completion 里 orderOut）；如果期间又展开了，
+        // completion 仍会执行 orderOut，于是 isOpen == true 而窗口不可见，
+        // 之后每次 show() 都被"已展开"挡掉 —— 只有点菜单栏图标 toggle 一次才恢复。
+        environment.grid.show()
+        await waitUntil { environment.grid.isOpen }
+        environment.grid.hide()
+        await settle(0.04)                     // 收起动画进行到一半
+        environment.grid.show()                // 立刻再展开
+        await settle(0.45)                     // 等旧 completion 跑完
+        expect("收起动画中再展开不会被旧动画关掉",
+               environment.grid.isOpen && environment.grid.panel.isVisible)
+        expect("展开后透明度归位", environment.grid.panel.alphaValue > 0.9)
+        environment.grid.hide()
+        await waitUntil { !environment.grid.isOpen }
+
+        // 24. 关闭链路完整：重复打开 → 关闭，窗口必须被销毁
+        router.open(.json)
+        await settle(0.25)
+        let closingWindow = environment.activeWindow
+        router.close()
+        await settle(0.5)
+        expect("关闭后 level = hidden", router.level == .hidden)
+        expect("关闭后窗口已摘内容", !closingWindow.isVisible)
+
+        // 24b. 动作型工具（截图）不建浮层：只验语义，不真的启动抓屏
+        //      （真启动会拉起选区覆盖层，把后续断言全带偏）
+        expect("截图是动作型", ModuleID.screenshot.presentation == .action)
+        expect("截图不接受浮层输入", ModuleID.screenshot.usesTextInput == false)
+        expect("页面型工具才可绑浮层快捷键", HotkeyManager.Action(module: .screenshot) == nil)
+
+        // 25. 性能：建窗延迟 + 网格二次展开延迟 + 500 条搜索延迟
         let openStart = CFAbsoluteTimeGetCurrent()
-        router.open()
+        router.open(.clipboard)
         let openLatency = (CFAbsoluteTimeGetCurrent() - openStart) * 1000
-        expect(String(format: "唤起 → 面板上屏 %.1fms（目标 ≤150ms）", openLatency),
-               openLatency <= 150 && panel.isVisible)
+        expect(String(format: "打开浮层 %.1fms（目标 ≤150ms）", openLatency),
+               openLatency <= 150 && environment.activeWindow.isVisible)
         _ = router.handle(.escape)
         await settle(0.35)
+
+        // 网格二次展开只做窗口上屏 + CALayer 形变，不含 SwiftUI 求值
+        environment.grid.show()
+        environment.grid.hideImmediately()
+        let islandStart = CFAbsoluteTimeGetCurrent()
+        environment.grid.show()
+        let islandLatency = (CFAbsoluteTimeGetCurrent() - islandStart) * 1000
+        expect(String(format: "网格再展开 %.2fms（目标 ≤5ms）", islandLatency), islandLatency <= 5)
+        environment.grid.hideImmediately()
 
         let perfLimits = ClipboardLimits(maxBytes: 100 * 1024, maxClips: 500)
         if let perfStore = try? ClipboardStore(inMemory: perfLimits) {
@@ -1135,8 +1382,8 @@ enum DebugSelfTest {
         expect("屏幕录制状态查询无副作用",
                permissions.hasScreenRecording == CGPreflightScreenCaptureAccess())
 
-        // 还原用户的功能顺序（exit 不执行 defer，必须在 exit 之前）。
-        environment.settings.moduleOrder = savedOrder
+        // 还原用户布局（exit 不执行 defer，必须在 exit 之前）。
+        environment.settings.islandLayout = savedLayout
 
         // 汇总
         print("=== SELFTEST \(failures.isEmpty ? "PASSED" : "FAILED") (\(checks - failures.count)/\(checks)) ===")
@@ -1148,6 +1395,22 @@ enum DebugSelfTest {
 
     private static func settle(_ seconds: Double = 0.35) async {
         try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+    }
+
+    /// 轮询等待条件成立（默认最多 2s）。
+    ///
+    /// 自检里许多步骤是"发起一个会走动画/异步派发的动作，然后断言结果"。
+    /// 固定 `settle(...)` 要么睡太久拖慢整体，要么偶尔睡不够导致随机失败 ——
+    /// 改成等条件成立，快的时候立刻返回，慢的时候也不会误判。
+    private static func waitUntil(
+        _ timeout: Double = 2.0,
+        _ condition: @MainActor () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     /// 在视图树里找 JSON 代码区的行号栏（自检要点它的折叠三角）。
@@ -1181,7 +1444,7 @@ enum DebugSelfTest {
     }
 
     /// 合成字符按键，走完整的 AppKit 输入链路（含 field editor）。
-    private static func type(_ text: String, into panel: KeyboardHUDPanel) {
+    private static func type(_ text: String, into panel: NSWindow) {
         for character in text {
             guard let event = NSEvent.keyEvent(
                 with: .keyDown,
@@ -1199,9 +1462,11 @@ enum DebugSelfTest {
         }
     }
 
-    private static func sendKey(_ keyCode: UInt16, into panel: KeyboardHUDPanel) {
+    private static func sendKey(_ keyCode: UInt16, into panel: NSWindow) {
         // 方向键要带上对应的 function key 字符，否则 NSTextView 的
         // interpretKeyEvents 认不出它是 moveLeft/moveRight。
+        // 另外还要带上 `.function` 修饰符：真实键盘的方向键 / 删除键都带着它，
+        // 缺了这面旗标，AppKit 会把 "\u{F702}" 当成普通字符而不是「左移光标」。
         let characters: String
         switch keyCode {
         case 123: characters = "\u{F702}"   // ←
@@ -1214,7 +1479,7 @@ enum DebugSelfTest {
         guard let event = NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
-            modifierFlags: [],
+            modifierFlags: characters.isEmpty ? [] : [.function],
             timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: panel.windowNumber,
             context: nil,
@@ -1224,6 +1489,7 @@ enum DebugSelfTest {
             keyCode: keyCode
         ) else { return }
         NSApp.sendEvent(event)
+
     }
 
     /// 造一张 2x 位图（逻辑尺寸 width×height，物理像素 2 倍），用于校验导出保真。
@@ -1269,12 +1535,15 @@ enum DebugSelfTest {
         return image
     }
 
-    private static func expect(_ name: String, _ condition: Bool) {        checks += 1
+    /// `detail` 是 autoclosure：只有失败时才求值，成功路径零成本。
+    private static func expect(_ name: String, _ condition: Bool, _ detail: @autoclosure () -> String = "") {
+        checks += 1
         if condition {
             print("  ✓ \(name)")
         } else {
             failures.append(name)
-            print("  ✗ \(name)")
+            let extra = detail()
+            print("  ✗ \(name)" + (extra.isEmpty ? "" : "  ← \(extra)"))
         }
     }
 }

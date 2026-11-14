@@ -45,6 +45,23 @@ struct ShortcutRecorder: NSViewRepresentable {
         view.needsDisplay = true
     }
 
+    /// 按提案尺寸回报，而不是按 NSView 的固有尺寸。
+    ///
+    /// 之前没实现这个方法，SwiftUI 就拿 `intrinsicContentSize`（当时是 156×40）当答案，
+    /// 于是外层 `.frame(width:height:)` 在某些行里被"测量结果"顶开 ——
+    /// 表现是同一列录制控件有的 108 宽、有的 156 宽，宽的那几行直接溢出设置卡片右边界。
+    /// 现在把决定权交回给提案（提案本身就是外层 frame 给的尺寸）。
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsView: RecorderView,
+        context: Context
+    ) -> CGSize? {
+        CGSize(
+            width: proposal.width ?? RecorderView.preferredWidth,
+            height: proposal.height ?? RecorderView.preferredHeight
+        )
+    }
+
     final class RecorderView: NSView {
         var shortcut: HotkeyManager.Shortcut?
         var onCommit: ((HotkeyManager.Shortcut) -> String?)?
@@ -53,8 +70,11 @@ struct ShortcutRecorder: NSViewRepresentable {
         private var isRecording = false
         private var errorText: String?
 
-        /// 胶囊高度。行高由外部 `.frame(height: 40)` 给定，胶囊在行内垂直居中。
-        static let capsuleHeight: CGFloat = 26
+        /// 胶囊高度。行高由外部 `.frame(height:)` 给定，胶囊在行内垂直居中。
+        static let capsuleHeight: CGFloat = 24
+        /// 没有提案时的默认尺寸（和设置页里的 `.frame` 保持一致）。
+        static let preferredWidth: CGFloat = 118
+        static let preferredHeight: CGFloat = 30
 
         /// 胶囊位置：**垂直居中**。
         ///
@@ -70,7 +90,9 @@ struct ShortcutRecorder: NSViewRepresentable {
         }
 
         override var acceptsFirstResponder: Bool { true }
-        override var intrinsicContentSize: NSSize { NSSize(width: 156, height: 40) }
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: Self.preferredWidth, height: Self.preferredHeight)
+        }
 
         override func mouseDown(with event: NSEvent) {
             errorText = nil

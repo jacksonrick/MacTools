@@ -39,6 +39,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? lines.joined(separator: "\n").write(toFile: permPath, atomically: true, encoding: .utf8)
             exit(0)
         }
+        if let raw = debugEnv["MACTOOLS_DEBUG_SETTINGS"],
+           let page = SettingsPage(rawValue: raw) {
+            // 交互排查用：把设置窗口停在指定页并保持运行（配合 CFFIXED_USER_HOME 用临时库）。
+            if debugEnv["MACTOOLS_DEBUG_APPEARANCE"] == "light" {
+                NSApp.appearance = NSAppearance(named: .aqua)
+            } else if debugEnv["MACTOOLS_DEBUG_APPEARANCE"] == "dark" {
+                NSApp.appearance = NSAppearance(named: .darkAqua)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(400))
+                NSApp.activate()
+                environment.openSettings(page: page)
+            }
+        }
+        if debugEnv["MACTOOLS_DEBUG_SHOW_ISLAND"] == "1" {
+            // 交互/投影排查用：展开网格并保持运行（配合 screencapture 看真实窗口投影）。
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(700))
+                environment.showIsland()
+            }
+        }
         if let snapshotPath = debugEnv["MACTOOLS_DEBUG_SNAPSHOT"] {
             let state = debugEnv["MACTOOLS_DEBUG_SNAPSHOT_STATE"] ?? "bar"
             let page = SettingsPage(rawValue: debugEnv["MACTOOLS_DEBUG_SNAPSHOT_PAGE"] ?? "") ?? .general
@@ -49,10 +70,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(500))
-                var target: NSWindow = environment.panel
+                // 不能在 switch 之前就取窗口：工具浮层现在是「打开时才新建」的，
+                // 提前取到的永远是网格窗口。这里先让各分支自己指定，最后兜底再取。
+                var target: NSWindow?
                 switch state {
-                case "clipboard": environment.router.open(at: .clipboard)
-                case "translation": environment.router.open(at: .translation, seed: "Hello, world.")
+                case "clipboard": environment.router.open(.clipboard)
+                case "translation": environment.router.open(.translation, seed: "Hello, world.")
+                case "translation-result":
+                    // 抓「翻译完成」版式用：真打一次接口（设置里得配好凭据），等结果回来再截图。
+                    // 超时也照旧截，那时抓到的是「按 ↩ 开始翻译」——正好也能核空态。
+                    // `MACTOOLS_DEBUG_TEXT` 换例句，用来核长句折行。
+                    let sample = debugEnv["MACTOOLS_DEBUG_TEXT"] ?? "Hello, world."
+                    environment.router.open(.translation, seed: sample)
+                    environment.translation.translate(router: environment.router)
+                    for _ in 0..<25 {
+                        if !environment.translation.translatedText.isEmpty { break }
+                        try? await Task.sleep(for: .milliseconds(160))
+                    }
                 case "translation-history":
                     // 抓历史列表版式用。假记录写进当前库——排查时配合
                     // CFFIXED_USER_HOME=/tmp/... 跑，避免污染真实历史。
@@ -69,13 +103,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             targetLanguage: "zh-CHS"
                         )
                     }
-                    environment.router.open(at: .translation)
+                    environment.router.open(.translation)
                     _ = environment.translation.handle(.arrowDown, router: environment.router)
-                case "calculator": environment.router.open(at: .calculator, seed: "23*4")
+                case "calculator": environment.router.open(.calculator, seed: "23*4")
+                case "calculator-recent", "calculator-history":
+                    // 抓「编辑态 + 最近三条」与「历史列表」两种版式用：
+                    // 两者的卡片高度必须一致（见 CalculatorModuleView.body）。
+                    for (expression, result) in [
+                        ("23*4", "92"), ("15% of 200", "30"),
+                        ("1.5m to ft", "4.92126"), ("(3+5)*2", "16"),
+                    ] {
+                        environment.calculationHistory.add(expression: expression, result: result)
+                    }
+                    environment.router.open(.calculator, seed: "23*4")
+                    if state == "calculator-history" {
+                        _ = environment.calculator.handle(.arrowDown, router: environment.router)
+                    }
+                case "quickApps": environment.router.open(.quickApps)
                 case "json", "json-collapsed", "json-edit":
                     // 抓 JSON 版式用：塞一段嵌套对象，回车格式化；
                     // `json-collapsed` 额外折叠第一个块（等价于点行号栏的三角）。
-                    environment.router.open(at: .json)
+                    environment.router.open(.json)
                     environment.router.setText(
                         "{\"name\":\"MacTools\",\"version\":\"1.0.0\",\"tags\":[\"macos\",\"swift\",\"utility\"],\"nested\":{\"deep\":{\"value\":42,\"enabled\":true}},\"count\":1234,\"ratio\":0.85}"
                     )
@@ -85,13 +133,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     } else if state == "json-edit" {
                         environment.json.beginEditing()
                     }
-                case "screenshot": environment.router.open(at: .screenshot)
+                case "island", "screenshot", "bar": environment.showIsland()
                 case "settings":
                     environment.openSettings(page: page)
                     if let settingsWindow = NSApp.windows.first(where: { $0.title == "MacTools 设置" }) {
                         target = settingsWindow
-                    }
-                case "annotate", "annotate-real":
+                    }                case "annotate", "annotate-real":
                     let shots: [ScreenCaptureShot]
                     if state == "annotate-real" {
                         shots = await environment.screenshot.debugCaptureShots()
@@ -136,11 +183,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                         self.debugOverlay = overlay
                     }
-                default: environment.router.open()
+                default: environment.showIsland()
                 }
                 try? await Task.sleep(for: .milliseconds(900))
                 do {
-                    try HUDSnapshot.capture(window: target, to: snapshotPath)
+                    try HUDSnapshot.capture(window: target ?? environment.activeWindow, to: snapshotPath)
                     print("[snapshot] \(state) → \(snapshotPath)")
                 } catch {
                     print("[snapshot] 失败：\(error)")
@@ -155,39 +202,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(400))
                 await DebugSelfTest.run(environment: environment)
-            }
-        } else if debugEnv["MACTOOLS_DEBUG_FLOW"] == "shot-key" {
-            // 「真实按键事件」链路自查：合成 keyDown 走窗口派发，而不是直接调 router.handle。
-            Task { @MainActor in
-                let panel = environment.panel
-                try? await Task.sleep(for: .milliseconds(600))
-                environment.router.open()
-                try? await Task.sleep(for: .milliseconds(500))
-                print("[key] 唤起：level=\(environment.router.level) first=\(String(describing: panel.firstResponder))")
-                Self.postKey(48, characters: "\t", to: panel)
-                try? await Task.sleep(for: .milliseconds(250))
-                print("[key] Tab：level=\(environment.router.level) first=\(String(describing: panel.firstResponder))")
-                Self.postKey(48, characters: "\t", to: panel)
-                try? await Task.sleep(for: .milliseconds(250))
-                print("[key] Tab2：level=\(environment.router.level)")
-                Self.postKey(36, characters: "\r", to: panel)
-                for step in 1...12 {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    print("[key] 回车后 \(step)：level=\(environment.router.level) overlay=\(environment.screenshot.debugOverlayWindowCount) panelVisible=\(panel.isVisible)")
-                    if environment.screenshot.debugOverlayWindowCount > 0 {
-                        if let path = debugEnv["MACTOOLS_DEBUG_SAVE_SHOT"],
-                           let image = environment.screenshot.debugOverlayShot,
-                           let tiff = image.tiffRepresentation,
-                           let rep = NSBitmapImageRep(data: tiff),
-                           let png = rep.representation(using: .png, properties: [:]) {
-                            try? png.write(to: URL(fileURLWithPath: path))
-                            print("[key] 冻结画面已存 \(path)")
-                        }
-                        break
-                    }
-                    if step == 12 { break }
-                }
-                exit(0)
             }
         } else if debugEnv["MACTOOLS_DEBUG_FLOW"] == "shot-direct" {
             // 快捷方式路径：浮窗不在场，直接抓屏。用来对比「回车路径（先 orderOut 浮窗）」
@@ -211,11 +225,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 「真实键盘 → 回车 → 覆盖层」全链路：按键走事件队列（等同真键盘），
             // 结束后把**合成后的屏幕**抓下来，用来确认覆盖层到底有没有真的画在屏上。
             Task { @MainActor in
-                let panel = environment.panel
+                let panel = environment.activeWindow
                 try? await Task.sleep(for: .milliseconds(600))
-                environment.router.open()
+                environment.showIsland()
                 try? await Task.sleep(for: .milliseconds(450))
-                environment.router.switchTo(.screenshot)
+                environment.router.open(.screenshot)
                 try? await Task.sleep(for: .milliseconds(250))
                 print("[real] 回车前 level=\(environment.router.level) appActive=\(NSApp.isActive) panelKey=\(panel.isKeyWindow)")
                 Self.postKey(36, characters: "\r", to: panel)
@@ -244,43 +258,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 exit(0)
             }
         } else if debugEnv["MACTOOLS_DEBUG_FLOW"] == "shot-enter" {
-            // 「Tab 激活截图 → 回车」链路自查：不依赖真实按键，直接驱动路由。
+            // 「点开截图浮层 → 回车」链路自查：不依赖真实按键，直接驱动路由。
             Task { @MainActor in
                 let t0 = CFAbsoluteTimeGetCurrent()
                 func stamp() -> String { String(format: "%.0fms", (CFAbsoluteTimeGetCurrent() - t0) * 1000) }
                 try? await Task.sleep(for: .milliseconds(500))
-                environment.router.open()
+                environment.showIsland()
                 try? await Task.sleep(for: .milliseconds(400))
-                environment.router.switchTo(.screenshot)
-                print("[flow] t=\(stamp()) level=\(environment.router.level) panelVisible=\(environment.panel.isVisible)")
+                environment.router.open(.screenshot)
+                print("[flow] t=\(stamp()) level=\(environment.router.level) panelVisible=\(environment.grid.panel.isVisible)")
                 _ = environment.router.handle(.enter)
                 print("[flow] t=\(stamp()) 回车已派发，level=\(environment.router.level)")
                 for step in 1...24 {
                     try? await Task.sleep(for: .milliseconds(250))
                     let count = environment.screenshot.debugOverlayWindowCount
-                    print("[flow] t=\(stamp()) overlayWindows=\(count) level=\(environment.router.level) panelVisible=\(environment.panel.isVisible)")
+                    print("[flow] t=\(stamp()) overlayWindows=\(count) level=\(environment.router.level) panelVisible=\(environment.grid.panel.isVisible)")
                     if count > 0 || step == 24 { break }
-                }
-                exit(0)
-            }
-        } else if debugEnv["MACTOOLS_DEBUG_FLOW"] == "tab-calc" {
-            // 「翻译里已有文本 → Tab 进计算器」链路自查：投递真按键，
-            // 核对输入框是否被清空（带过去的自然语言只会得到「无法计算」）。
-            Task { @MainActor in
-                let router = environment.router
-                let panel = environment.panel
-                try? await Task.sleep(for: .milliseconds(500))
-                router.open(at: .translation, seed: "Hello, world. 你好，世界")
-                try? await Task.sleep(for: .milliseconds(400))
-                print("[flow] 翻译态 level=\(router.level) text=\(router.text)")
-                if let path = debugEnv["MACTOOLS_DEBUG_SAVE_SCREEN"] {
-                    try? HUDSnapshot.capture(window: panel, to: path + "-before.png")
-                }
-                Self.postKey(48, characters: "\t", to: panel)
-                try? await Task.sleep(for: .milliseconds(400))
-                print("[flow] Tab 后 level=\(router.level) text=\(router.text) calc=\(router.calcExpression) 输入框=\((router.keyField as? HUDKeyField)?.currentString ?? "nil")")
-                if let path = debugEnv["MACTOOLS_DEBUG_SAVE_SCREEN"] {
-                    try? HUDSnapshot.capture(window: panel, to: path + "-after.png")
                 }
                 exit(0)
             }
@@ -303,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if debugEnv["MACTOOLS_DEBUG_AUTOOPEN"] == "1" {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(500))
-                environment.router.open()
+                environment.showIsland()
                 try? await Task.sleep(for: .milliseconds(700))
                 self.dumpHUDSnapshot(environment)
             }
@@ -355,7 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 无 GUI 交互时的自检输出：确认面板确实上屏且拿到 key。
     @MainActor
     private func dumpHUDSnapshot(_ environment: AppEnvironment) {
-        let panel = environment.panel
+        let panel = environment.activeWindow
         print("=== HUD snapshot ===")
         print("screens:", NSScreen.screens.map { NSStringFromRect($0.frame) })
         print("level:", environment.router.level)

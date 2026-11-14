@@ -217,6 +217,14 @@ final class AppDatabase: Sendable {
         setData(value.map { Data(($0 ? "1" : "0").utf8) }, forKey: key)
     }
 
+    func double(forKey key: String) -> Double? {
+        data(forKey: key).flatMap { Double(String(decoding: $0, as: UTF8.self)) }
+    }
+
+    func setDouble(_ value: Double?, forKey key: String) {
+        setData(value.map { Data(String($0).utf8) }, forKey: key)
+    }
+
     func allKeys() -> [String] {
         (try? queue.read { db in
             try String.fetchAll(db, sql: "SELECT key FROM kv ORDER BY key")

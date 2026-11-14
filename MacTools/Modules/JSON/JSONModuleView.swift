@@ -113,7 +113,7 @@ struct JSONModuleView: View {
             Text("粘贴 JSON 后按 ↩ 格式化")
                 .font(Typography.hint)
                 .foregroundStyle(.secondary)
-            Text("自动去掉多余转义、2 空格缩进；⌘M 压成一行")
+            Text("自动去掉多余转义、2 空格缩进")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
         }

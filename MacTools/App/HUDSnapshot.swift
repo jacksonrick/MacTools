@@ -47,6 +47,25 @@ enum HUDSnapshot {
 enum DebugScreenMock {
 
     static func image(size: CGSize) -> NSImage {
+        // 指定背景图时直接铺满：README 用的截图需要一张干净壁纸，
+        // 否则下面那句「假桌面 · 截图版式自查」会被一起拍进去。
+        if let path = ProcessInfo.processInfo.environment["MACTOOLS_DEBUG_BACKDROP"],
+           let backdrop = NSImage(contentsOfFile: path) {
+            let image = NSImage(size: size)
+            image.lockFocus()
+            defer { image.unlockFocus() }
+            // 按「填满」而不是「适应」缩放，避免留出黑边。
+            let scale = max(size.width / backdrop.size.width, size.height / backdrop.size.height)
+            let drawn = CGSize(width: backdrop.size.width * scale, height: backdrop.size.height * scale)
+            backdrop.draw(in: NSRect(
+                x: (size.width - drawn.width) / 2,
+                y: (size.height - drawn.height) / 2,
+                width: drawn.width,
+                height: drawn.height
+            ))
+            return image
+        }
+
         let image = NSImage(size: size)
         image.lockFocus()
         defer { image.unlockFocus() }

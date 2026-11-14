@@ -1,10 +1,15 @@
 import SwiftUI
 import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
 
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general
+    case island
+    case tools
+    case quickApps
     case clipboard
+    case weather
     case translation
     case about
 
@@ -13,7 +18,11 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: "通用"
+        case .island: "灵动岛"
+        case .tools: "工具快捷键"
+        case .quickApps: "快捷应用"
         case .clipboard: "剪贴板"
+        case .weather: "天气"
         case .translation: "翻译"
         case .about: "关于"
         }
@@ -22,7 +31,11 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
+        case .island: "menubar.rectangle"
+        case .tools: "command"
+        case .quickApps: "square.grid.2x2"
         case .clipboard: "doc.on.clipboard"
+        case .weather: "cloud.sun"
         case .translation: "character.bubble"
         case .about: "info.circle"
         }
@@ -33,6 +46,9 @@ struct SettingsRootView: View {
     let environment: AppEnvironment
     @State private var selection: SettingsPage
     @State private var hovered: SettingsPage?
+    @Namespace private var pill
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(environment: AppEnvironment, page: SettingsPage = .general) {
         self.environment = environment
@@ -51,6 +67,11 @@ struct SettingsRootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
+        .animation(animation, value: selection)
+    }
+
+    private var animation: Animation? {
+        Motion.resolve(Motion.pageSwitch, reduceMotion: reduceMotion)
     }
 
     // MARK: 侧栏
@@ -89,8 +110,17 @@ struct SettingsRootView: View {
             .padding(.horizontal, 9)
             .frame(height: 30)
             .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(fillColor(selected: isSelected, hovered: isHovered))
+                ZStack {
+                    if isSelected {
+                        // 选中态用共享几何做药丸滑块：切换时它自己飞过去，而不是两处各自淡入淡出。
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.18))
+                            .matchedGeometryEffect(id: "sidebar.pill", in: pill)
+                    } else if isHovered {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    }
+                }
             }
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
@@ -104,22 +134,20 @@ struct SettingsRootView: View {
         }
     }
 
-    private func fillColor(selected: Bool, hovered: Bool) -> Color {
-        if selected { return Color.accentColor.opacity(0.18) }
-        if hovered { return Color.primary.opacity(0.06) }
-        return .clear
-    }
-
     // MARK: 内容区
 
     private var detail: some View {
         ZStack {
             pageView(selection)
                 .id(selection)
-                .transition(.opacity.combined(with: .offset(y: 4)))
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity.combined(with: .offset(y: 8)),
+                        removal: .opacity
+                    )
+                )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(Motion.settingSwitch, value: selection)
     }
 
     @ViewBuilder
@@ -127,8 +155,16 @@ struct SettingsRootView: View {
         switch page {
         case .general:
             GeneralSettingsView(environment: environment)
+        case .island:
+            IslandSettingsView(environment: environment)
+        case .tools:
+            ToolShortcutSettingsView(environment: environment)
+        case .quickApps:
+            QuickAppsSettingsView(environment: environment)
         case .clipboard:
             ClipboardSettingsView(environment: environment)
+        case .weather:
+            WeatherSettingsView(environment: environment)
         case .translation:
             TranslationSettingsView(environment: environment)
         case .about:
@@ -142,21 +178,12 @@ struct SettingsRootView: View {
 struct GeneralSettingsView: View {
     let environment: AppEnvironment
     @State private var launchError: String?
+    @State private var isConfirmingReset = false
 
     private var settings: SettingsStore { environment.settings }
 
     var body: some View {
         Form {
-            Section("功能顺序") {
-                ModuleOrderEditor(
-                    order: settings.orderedModules,
-                    onMove: { source, target in settings.moveModule(source, to: target) }
-                )
-                Text("拖动调整。工具条按此顺序排列，Tab 与 ⌘1–\(settings.orderedModules.count) 同序；⌥Space 唤起时直接打开第一个（当前「\(settings.primaryModule.title)」）。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
             Section("启动") {
                 Toggle("登录时启动", isOn: Binding(
                     get: { settings.launchAtLogin },
@@ -175,30 +202,15 @@ struct GeneralSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
-            }
-
-            Section("快捷键") {
-                ForEach(HotkeyManager.Action.allCases, id: \.self) { action in
-                    HStack {
-                        Text(action.displayName)
-                        Spacer()
-                        ShortcutRecorder(
-                            shortcut: binding(for: action),
-                            onCommit: { newValue in
-                                try environment.applyShortcut(action, shortcut: newValue)
-                            },
-                            onClear: {
-                                try? environment.applyShortcut(action, shortcut: nil)
-                            }
-                        )
-                        .frame(width: 156, height: 40)
-                        softHint(for: action)
-                            .frame(width: 170, alignment: .leading)
+                Picker("菜单栏图标", selection: Binding(
+                    get: { settings.menuBarIconMode },
+                    set: { settings.menuBarIconMode = $0 }
+                )) {
+                    ForEach(MenuBarIconMode.allCases, id: \.self) { mode in
+                        Label(mode.title, systemImage: mode.symbolName)
+                            .tag(mode)
                     }
                 }
-                Text("录制时需按下至少一个修饰键；Esc 取消，Delete 清空（禁用该入口）。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             Section("数据") {
@@ -224,100 +236,19 @@ struct GeneralSettingsView: View {
                     environment.calculationHistory.clear()
                 }
             }
+
+            Section("复位") {
+                Button("重置灵动岛布局") { isConfirmingReset = true }
+                Text("把图标与组件恢复到首次安装时的排列。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
-    }
-
-    private func binding(for action: HotkeyManager.Action) -> Binding<HotkeyManager.Shortcut?> {
-        Binding(
-            get: { settings.hotkeys[action] },
-            set: { settings.hotkeys[action] = $0 }
-        )
-    }
-
-    @ViewBuilder
-    private func softHint(for action: HotkeyManager.Action) -> some View {
-        if let shortcut = settings.hotkeys[action],
-           let hint = HotkeyManager.softConflictHints[shortcut.displayString] {
-            Text("冲突：\(hint)")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .help("可能与「\(hint)」冲突")
-        } else {
-            Text("")
+        .confirmationDialog("重置为默认布局？", isPresented: $isConfirmingReset, titleVisibility: .visible) {
+            Button("重置", role: .destructive) { settings.resetIslandLayout() }
+            Button("取消", role: .cancel) {}
         }
-    }
-}
-
-/// 功能排序：每行可拖动，拖到某行即占据该行的位置。
-/// 用 `draggable` / `dropDestination` 自绘而不是 `List` + `onMove`：
-/// 通用页本身是 grouped Form，内嵌 List 会多出一层滚动与分隔线，样式也接不上。
-private struct ModuleOrderEditor: View {
-    let order: [ModuleID]
-    let onMove: (ModuleID, ModuleID) -> Void
-
-    var body: some View {
-        VStack(spacing: 5) {
-            ForEach(order, id: \.self) { module in
-                row(module)
-            }
-        }
-    }
-
-    private func row(_ module: ModuleID) -> some View {
-        let isPrimary = module == order.first
-
-        return HStack(spacing: 9) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.tertiary)
-
-            Image(systemName: module.symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 18, alignment: .center)
-
-            Text(module.title)
-                .font(.system(size: 13))
-
-            Text(module.subtitle)
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-
-            Spacer(minLength: 0)
-
-            if isPrimary {
-                Text("默认")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.15)))
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 32)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .draggable(module.rawValue) {
-            Text(module.title)
-                .font(.system(size: 12))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)))
-        }
-        .dropDestination(for: String.self) { items, _ in
-            guard let raw = items.first,
-                  let source = ModuleID(rawValue: raw) else { return false }
-            onMove(source, module)
-            return true
-        }
-        .help("拖动调整位置")
     }
 }
 
@@ -355,12 +286,428 @@ private struct ClearHistoryRow: View {
     }
 }
 
+// MARK: - 灵动岛
+
+struct IslandSettingsView: View {
+    let environment: AppEnvironment
+
+    private var settings: SettingsStore { environment.settings }
+
+    var body: some View {
+        Form {
+            Section("触发") {
+                Toggle("鼠标移到刘海附近时展开", isOn: Binding(
+                    get: { settings.islandHoverEnabled },
+                    set: { newValue in
+                        settings.islandHoverEnabled = newValue
+                        environment.sensor.isEnabled = newValue
+                    }
+                ))
+
+                Picker("鼠标停留触发时间", selection: Binding(
+                    get: { settings.islandHoverDelay },
+                    set: { newValue in
+                        settings.islandHoverDelay = newValue
+                        environment.sensor.hoverDelay = newValue
+                    }
+                )) {
+                    ForEach(SettingsStore.hoverDelayOptions, id: \.self) { option in
+                        Text(String(format: "%.2f 秒", option)).tag(option)
+                    }
+                }
+                .disabled(!settings.islandHoverEnabled)
+
+                Toggle("全屏应用时禁用", isOn: Binding(
+                    get: { settings.islandDisableInFullScreen },
+                    set: { settings.islandDisableInFullScreen = $0 }
+                ))
+
+                Text("需要在刘海区域停留超过设定时间，且期间没有按住鼠标键。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("系统监控") {
+                HStack(spacing: 10) {
+                    Text("刷新间隔")
+                    Slider(
+                        value: Binding(
+                            get: { settings.islandMonitorInterval },
+                            set: { settings.setIslandMonitorInterval($0) }
+                        ),
+                        in: SettingsStore.monitorIntervalRange,
+                        step: 1
+                    ) {
+                        EmptyView()
+                    } minimumValueLabel: {
+                        Text("1s").font(.caption2).foregroundStyle(.tertiary)
+                    } maximumValueLabel: {
+                        Text("5s").font(.caption2).foregroundStyle(.tertiary)
+                    }
+                    Text("\(Int(settings.islandMonitorInterval)) 秒")
+                        .font(.system(size: 11, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, alignment: .trailing)
+                        .padding(.leading, 4)
+                }
+
+                Text("只在网格展开时采样，网格收起即停止。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - 快捷应用
+
+/// 快捷应用管理：加 / 删 / 排序 / 从访达拖入。
+///
+/// 宫格本身不再承担管理职责（没有添加按钮、点空白也不跳页），所有编辑都收敛到这里，
+/// 这样岛上那块 3×2 就是纯粹的启动器。
+///
+/// 排序是"按住一行直接拖"：拖到哪一行，被拖的那行就立刻挪到那一行的位置，
+/// 松手即落位（每次移动都直接写进设置，岛上的宫格同步变）。右键另有上移 / 下移，
+/// 给不方便拖的场景留一条精确通道。
+struct QuickAppsSettingsView: View {
+    let environment: AppEnvironment
+
+    @State private var isDropTargeted = false
+
+    private var controller: QuickAppsController { environment.quickApps }
+    private var apps: [QuickApp] { controller.apps }
+
+    var body: some View {
+        Form {
+            Section {
+                if apps.isEmpty {
+                    Text("还没有应用。点下面的「添加应用…」")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
+                        row(app, at: index)
+                    }
+                }
+            } header: {
+                Text("宫格内容")
+            } footer: {
+                Text("按住任意一行拖动即可排序（右键也能上移 / 下移 / 移除）。可直接从访达把 .app 拖进这个窗口添加。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                HStack(spacing: 12) {
+                    Button("添加应用…") { controller.presentPicker() }
+                    Button("恢复默认") { controller.resetToDefaults() }
+                    Spacer()
+                    Text("共 \(apps.count) 个")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleDrop(providers)
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        Color.accentColor.opacity(0.8),
+                        style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+                    )
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func row(_ app: QuickApp, at index: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(nsImage: IconCache.shared.icon(forPath: app.path, size: 18) ?? NSImage())
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 18, height: 18)
+                .opacity(app.exists ? 1 : 0.35)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(app.name)
+                    .font(.system(size: 13))
+                Text(app.exists ? displayPath(app.path) : "已不在原位置")
+                    .font(.system(size: 10))
+                    .foregroundStyle(app.exists ? Color.secondary : Color.orange)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            // 拖动手柄只作视觉提示：整行都是拖动源，所以它不接鼠标事件。
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .frame(width: 14)
+                .allowsHitTesting(false)
+
+            Button {
+                controller.remove(app)
+            } label: {
+                Image(systemName: "trash")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .labelStyle(.iconOnly)
+            .controlSize(.small)
+            .help("移除")
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .help("按住拖动可排序")
+        .onDrag {
+            NSItemProvider(object: app.path as NSString)
+        } preview: {
+            HStack(spacing: 8) {
+                Image(nsImage: IconCache.shared.icon(forPath: app.path, size: 18) ?? NSImage())
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 18, height: 18)
+                Text(app.name)
+                    .font(.system(size: 13))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .onDrop(
+            of: [UTType.text],
+            delegate: QuickAppsReorderDrop(
+                targetID: app.id,
+                reorder: { dragged, target in reorder(dragged, over: target) }
+            )
+        )
+        .contextMenu {
+            Button("上移") { controller.move(from: index, to: index - 1) }
+                .disabled(index == 0)
+            Button("下移") { controller.move(from: index, to: index + 1) }
+                .disabled(index == apps.count - 1)
+            Divider()
+            Button("移除", role: .destructive) { controller.remove(app) }
+        }
+    }
+
+    /// 把被拖的行挪到目标行的位置（一次交换落位，而不是"跨一格"）。
+    private func reorder(_ draggedID: String, over targetID: String) {
+        guard let from = apps.firstIndex(where: { $0.id == draggedID }),
+              let to = apps.firstIndex(where: { $0.id == targetID }) else { return }
+        controller.move(from: from, to: to)
+    }
+
+    /// 绝对路径太长会挤掉名字，这里把"系统应用的真实落点"折回去。
+    /// 例如 `/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app`
+    /// 实际就是 `/System/Applications/Safari.app`。
+    private func displayPath(_ path: String) -> String {
+        let cryptex = "/System/Volumes/Preboot/Cryptexes/App"
+        if path.hasPrefix(cryptex) {
+            return String(path.dropFirst(cryptex.count))
+        }
+        let home = NSHomeDirectory()
+        if path.hasPrefix(home) {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty else { return false }
+        let controller = self.controller
+        var accepted = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            accepted = true
+            _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
+                guard let data, let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                Task { @MainActor in
+                    controller.add(urls: [url])
+                }
+            }
+        }
+        return accepted
+    }
+}
+
+// MARK: - 拖动排序
+
+/// 行级"拖到哪就挪到哪"。
+///
+/// 为什么不用 `List` + `.onMove`：这一页是 `Form(.grouped)`，为了排序把整页换成 List
+/// 会打散现有的分组样式（页脚说明、按钮区都要跟着重排）。行级 `onDrop` 做实时重排，
+/// 观感和系统列表一致：进入哪一行，被拖的行就立刻挪到那一行的位置。
+///
+/// 被拖的是哪一行**不靠额外状态记**，而是从拖拽数据里读回来（`onDrag` 里放的就是
+/// 应用路径）。用状态记会留下一个尾巴：把行拖到窗口外松手（取消）时，SwiftUI 不会回调
+/// `performDrop`，那个"正在拖"的状态就永远挂着，之后随便拖点什么进来都会误重排一行。
+/// 从数据里读则天然自愈 —— 读出来不是已知应用就什么都不做。
+///
+/// 代价是 `dropEntered` 里要异步取一次字符串（本进程内，微秒级），重排在下一帧生效，
+/// 手感上仍是"拖到哪、哪就让位"。外部拖进来的纯文本会走到这里，但查不到对应应用，直接忽略。
+private struct QuickAppsReorderDrop: DropDelegate {
+    /// 这一行的 id（= 应用路径）。
+    let targetID: String
+    let reorder: @MainActor (String, String) -> Void
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard let provider = info.itemProviders(for: [.text]).first else { return }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let path = object as? String else { return }
+            Task { @MainActor in
+                guard path != targetID else { return }
+                reorder(path, targetID)
+            }
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        true
+    }
+}
+
+// MARK: - 工具快捷键
+struct ToolShortcutSettingsView: View {
+    let environment: AppEnvironment
+
+    private var settings: SettingsStore { environment.settings }
+
+    /// 只列出"真的有浮层入口"的工具。
+    ///
+    /// 单看 `presentation == .page` 不够：快捷应用虽然还有浮层代码，但已经没有任何入口进得去
+    /// （宫格内点击不再跳页），再给它一排快捷键只会让用户多一个按了没反应的设置。
+    /// 所以这里以 `HotkeyManager.Action(module:)` 为准 —— 能不能绑，由热键层说了算。
+    private var pageTools: [ModuleID] {
+        ModuleID.allCases.filter { HotkeyManager.Action(module: $0) != nil }
+    }
+
+    var body: some View {
+        Form {
+            Section("工具浮层") {
+                ForEach(pageTools) { module in
+                    if let action = HotkeyManager.Action(module: module) {
+                        row(module: module, action: action, note: "打开浮层")
+                    }
+                }
+                Text("录制时Esc 取消，Delete 清空（该工具只能从网格打开）。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("动作") {
+                row(
+                    module: .screenshot,
+                    action: .screenshot,
+                    note: "直接进入选区"
+                )
+                row(
+                    module: .translation,
+                    action: .selectionTranslate,
+                    note: "读取选中文本并翻译"
+                )
+                Text("这两项没有浮层，按下即执行。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    /// 一行 = 图标 + 名称（+ 说明）+ 录制控件；冲突提示另起一行。
+    ///
+    /// 冲突提示原来和录制控件同排（各占 132pt），设置窗口只有 680 宽，
+    /// 减掉侧栏后这一排放不下，录制控件会顶出卡片外。
+    private func row(module: ModuleID, action: HotkeyManager.Action, note: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Image(systemName: module.symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(module.tint)
+                    .frame(width: 18)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(action.displayName)
+                        .font(.system(size: 13))
+                    Text(note)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+
+                Spacer(minLength: 8)
+
+                ShortcutRecorder(
+                    shortcut: binding(for: action),
+                    onCommit: { newValue in
+                        try environment.applyShortcut(action, shortcut: newValue)
+                    },
+                    onClear: {
+                        try? environment.applyShortcut(action, shortcut: nil)
+                    }
+                )
+                .frame(width: ShortcutRecorder.RecorderView.preferredWidth,
+                       height: ShortcutRecorder.RecorderView.preferredHeight)
+            }
+
+            if let hint = softHint(for: action) {
+                Text(hint)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.leading, 28)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func binding(for action: HotkeyManager.Action) -> Binding<HotkeyManager.Shortcut?> {
+        Binding(
+            get: { settings.hotkeys[action] },
+            set: { settings.hotkeys[action] = $0 }
+        )
+    }
+
+    /// 冲突提示：优先报告应用内互斥，其次报告常见系统冲突。
+    private func softHint(for action: HotkeyManager.Action) -> String? {
+        guard let shortcut = settings.hotkeys[action] else { return nil }
+        if let other = settings.hotkeys.first(where: { $0.key != action && $0.value == shortcut }) {
+            return "与「\(other.key.displayName)」冲突"
+        }
+        return HotkeyManager.softConflictHints[shortcut.displayString].map { "可能冲突：\($0)" }
+    }
+}
+
 // MARK: - 剪贴板
 
 struct ClipboardSettingsView: View {
     let environment: AppEnvironment
 
     private var settings: SettingsStore { environment.settings }
+
+    /// 滑杆区间直接取 `SettingsStore` 的边界：上下限只写一处，滑杆就永远滑不出界。
+    private var maxClipsRange: ClosedRange<Double> {
+        let range = SettingsStore.defaultsRange.maxClips
+        return Double(range.lowerBound)...Double(range.upperBound)
+    }
+
+    /// 单条字节滑杆按 KB 走（8–256）。
+    private var maxClipKBytesRange: ClosedRange<Double> {
+        let range = SettingsStore.defaultsRange.maxClipBytes
+        return Double(range.lowerBound / 1024)...Double(range.upperBound / 1024)
+    }
 
     var body: some View {
         Form {
@@ -370,9 +717,12 @@ struct ClipboardSettingsView: View {
                         Slider(
                             value: Binding(
                                 get: { Double(settings.maxClips) },
-                                set: { settings.setMaxClips(Int(($0 / 100).rounded()) * 100) }
+                                set: {
+                                    let step = SettingsStore.maxClipsStep
+                                    settings.setMaxClips(Int(($0 / Double(step)).rounded()) * step)
+                                }
                             ),
-                            in: 100...5000
+                            in: maxClipsRange
                         )
                         .frame(width: 220)
                         Text("\(settings.maxClips) 条")
@@ -404,9 +754,12 @@ struct ClipboardSettingsView: View {
                         Slider(
                             value: Binding(
                                 get: { Double(settings.maxClipBytes / 1024) },
-                                set: { settings.setMaxClipBytes(Int(($0 / 10).rounded()) * 10 * 1024) }
+                                set: {
+                                    let kb = SettingsStore.maxClipBytesStep / 1024
+                                    settings.setMaxClipBytes(Int(($0 / Double(kb)).rounded()) * kb * 1024)
+                                }
                             ),
-                            in: 10...1024
+                            in: maxClipKBytesRange
                         )
                         .frame(width: 220)
                         Text("\(settings.maxClipBytes / 1024) KB")
@@ -416,7 +769,7 @@ struct ClipboardSettingsView: View {
                     }
                 }
 
-                Text("超长内容直接跳过（不截断）。调整上限只影响后续写入，不回溯删除已有数据。清空历史在「通用 → 数据」。")
+                Text("单条上限最高 256 KB（超出直接跳过，不截断），历史最多 500 条。调整上限只影响后续写入，不回溯删除已有数据。清空历史在「通用 → 数据」。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -426,6 +779,122 @@ struct ClipboardSettingsView: View {
 }
 
 // MARK: - 翻译
+
+// MARK: - 天气
+
+/// 天气只有两项必填：API 地址 + 密钥（外加一个城市）。
+///
+/// 为什么不「开箱即用」：国内能稳定拿到区县级数据、带预警和 AQI 的免费服务，
+/// 只有和风一家，而它必须带 Key。设置页把「API 地址」单列出来，是因为
+/// 2025 年之后注册的账号都要填自己的专属 Host（`xxx.re.qweatherapi.com`），
+/// 公共域名只对老账号有效 —— 填错时接口会返回 403，这里会把原因写清楚。
+struct WeatherSettingsView: View {
+    let environment: AppEnvironment
+
+    private var settings: SettingsStore { environment.settings }
+    private var store: WeatherStore { environment.weather }
+
+    @State private var host = ""
+    @State private var key = ""
+    @State private var city = ""
+    @State private var isVerifying = false
+    @State private var statusText: String?
+
+    var body: some View {
+        Form {
+            Section("和风天气") {
+                field("API 地址") {
+                    TextField("devapi.qweather.com", text: $host)
+                }
+                field("密钥") {
+                    SecureField("", text: $key)
+                }
+                field("城市") {
+                    TextField("北京，或 101010100", text: $city)
+                }
+
+                HStack(spacing: 10) {
+                    Button("保存并测试") {
+                        commit()
+                        Task {
+                            isVerifying = true
+                            statusText = await store.verify()
+                            isVerifying = false
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(isVerifying)
+
+                    if isVerifying {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Text(statusLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+
+            Section("说明") {
+                Text("天气组件每间隔 10 分钟更新一次（和风免费额度约 5 万次/月）。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("API 地址填和风控制台「项目管理」里给你的 Host，地址和密钥不属于同一账号时接口会返回 403。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("城市可以填中文名、拼音或LocationID（如101010100）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            host = settings.weatherAPIHost
+            key = settings.weatherAPIKey
+            city = settings.weatherCity
+        }
+        .onSubmit { commit() }
+        .onDisappear { commit() }
+    }
+
+    /// 标签紧跟输入框、宽度固定，不跟着窗口两端拉伸（与翻译页的凭据卡片一致）。
+    private func field<Field: View>(_ label: String, @ViewBuilder field: () -> Field) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(width: 60, alignment: .leading)
+            field()
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 300)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var statusLine: String {
+        if let statusText { return statusText }
+        guard store.isConfigured else { return "未配置：填好地址、密钥和城市才能取到天气" }
+        if let label = Optional(store.cityLabel), !label.isEmpty {
+            if let snapshot = store.snapshot {
+                let time = snapshot.updatedAt.formatted(date: .omitted, time: .shortened)
+                return "\(label) · \(snapshot.tempText) \(snapshot.text) · \(time) 更新"
+            }
+            return label
+        }
+        return "已配置"
+    }
+
+    /// 只在真的变了才写库：`onDisappear` 也会调这里，无脑赋值会白触发一次重拉。
+    private func commit() {
+        let normalizedHost = QWeatherClient.normalize(host: host)
+        if normalizedHost != settings.weatherAPIHost { settings.weatherAPIHost = normalizedHost }
+        if key != settings.weatherAPIKey { settings.weatherAPIKey = key }
+        let trimmedCity = city.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedCity != settings.weatherCity { settings.weatherCity = trimmedCity }
+        host = normalizedHost
+    }
+}
 
 struct TranslationSettingsView: View {
     let environment: AppEnvironment
@@ -597,9 +1066,13 @@ struct AboutSettingsView: View {
             Text("MacOS工具集 · 版本 \(version)")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            Text("剪贴板历史 · 截图标注 · 划词翻译 · 计算器")
+            Text("剪贴板 · 截图 · 翻译 · 计算器 · JSON · 日历 · 快捷应用")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
+
+            Button("开源许可") { showLicenses = true }
+                .buttonStyle(.link)
+                .font(.caption)
 
             Spacer()
             Text("© 2026 MacTools. Developed by liu-nian.")

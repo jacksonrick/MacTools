@@ -26,7 +26,7 @@ final class ScreenshotController {
     @ObservationIgnored private let permissions: PermissionCoordinator
     @ObservationIgnored private var overlay: SelectionOverlay?
     /// 预热缓存：`SCShareableContent` 的枚举是最慢的一步（冷启动要一两秒），
-    /// 挪到「Tab 激活截图」时就做掉，回车时只剩一次 captureImage。
+    /// 挪到「点击网格上的截图入口」时就做掉，回车时只剩一次 captureImage。
     @ObservationIgnored private var cachedDisplays: [SCDisplay] = []
     /// 截图请求的兜底看门狗：1.6s 还没出覆盖层就判定失败并说明原因，绝不静默。
     @ObservationIgnored private var watchdog: Task<Void, Never>?
@@ -218,8 +218,8 @@ final class ScreenshotController {
         return shots
     }
 
-    /// 截图没有独立视图：注册成模块控制器，只为在「Tab 激活截图」时预热 SCK。
-    /// 回车仍由路由统一派发给 `onStartScreenshot`。
+    /// 截图没有独立视图：注册成模块控制器，只为在「点开截图浮层」时预热 SCK。
+    /// 回车仍由路由统一派发给 `ScreenshotController.handle(_:router:)`。
     @MainActor
     final class Module: ModuleControlling {
         let moduleID: ModuleID = .screenshot

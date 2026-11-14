@@ -6,31 +6,37 @@ struct CalculationResult: Equatable, Sendable {
     let expression: String
 }
 
-/// SoulverCore 封装：四则、括号、百分比、变量、单位换算。
+/// SoulverCore 封装：四则、括号、百分比、单位换算。
+/// 不做变量：每条表达式独立求值，不保留任何赋值状态。
 /// 汇率换算暂不提供（原先依赖的联网汇率快照已移除）。
 @MainActor
 final class CalculatorEngine {
 
     private let calculator: SoulverCore.Calculator
-    private var variables = VariableList(variables: [])
 
     init() {
         calculator = SoulverCore.Calculator(customization: .standard)
+        calculator.formattingPreferences = Self.displayPreferences
+    }
+
+    /// SoulverCore 默认在大数上启用 SI 缩写（100000 → 100k、2500000 → 2.5M），
+    /// 结果常被直接抄进别处，缩写反而要二次换算，所以关掉缩写、只保留千分位。
+    private static var displayPreferences: FormattingPreferences {
+        var preferences = FormattingPreferences()
+        preferences.notationPreferences = .off
+        preferences.thousandsSeparatorDisabled = false
+        return preferences
     }
 
     func evaluate(_ expression: String) -> CalculationResult? {
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let result = calculator.calculate(trimmed, with: variables)
+        let result = calculator.calculate(trimmed)
         guard !result.isFailedResult, !result.isEmptyResult else { return nil }
         let value = result.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }
         return CalculationResult(value: value, expression: trimmed)
-    }
-
-    func resetVariables() {
-        variables = VariableList(variables: [])
     }
 }
 

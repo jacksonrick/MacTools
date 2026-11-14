@@ -17,12 +17,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func configureButton() {
         guard let button = statusItem.button else { return }
-        let symbol = environment.settings.menuBarIconMode == .dot ? "circle.fill" : "wand.and.stars"
+        let symbol = environment.settings.menuBarIconMode.symbolName
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "MacTools")
         image?.isTemplate = true
         button.image = image
         button.imagePosition = .imageOnly
-        button.toolTip = "MacTools · ⌥Space"
+        button.toolTip = "MacTools · 鼠标移到刘海展开"
         button.target = self
         button.action = #selector(handleClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -49,7 +49,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             showMenu()
         } else {
-            environment.router.toggle()
+            environment.toggleIsland()
         }
     }
 
@@ -83,7 +83,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func openHUD() {
-        environment.router.open()
+        environment.toggleIsland()
     }
 
     @objc private func openSettings() {

@@ -1,0 +1,116 @@
+// IslandLayout 运行时断言（脱离 UI，直接跑逻辑）
+import Foundation
+
+var failures = 0
+var checks = 0
+
+@MainActor
+func expect(_ name: String, _ condition: Bool) {
+    checks += 1
+    if !condition {
+        failures += 1
+        print("  ✗ \(name)")
+    }
+}
+
+@MainActor
+func overlapping(_ layout: IslandLayout) -> Bool {
+    let items = layout.placements
+    for i in items.indices {
+        for j in items.indices where j > i && items[i].intersects(items[j]) {
+            return true
+        }
+    }
+    return false
+}
+
+// 1. 默认布局
+let def = IslandLayout.makeDefault()
+expect("默认含全部工具", Set(def.modules) == Set(ModuleID.allCases))
+expect("默认无重叠", !overlapping(def))
+expect("默认 3 行（5 工具 + 日历 2×2 + 快捷应用 3×2 + 系统监控 2×2 + 天气 2×1）", def.rowCount == 3)
+expect("7 列是硬上限", IslandLayout.columns == 7)
+expect("7×3 正好装满 21 格（不留白）",
+       ModuleID.allCases.reduce(0) { $0 + $1.gridSpan.cellCount } == IslandLayout.columns * 3)
+expect("日历落在首行右侧", def.placement(of: .calendar) == IslandPlacement(module: .calendar, col: 5, row: 0, span: GridSpan(2, 2)))
+expect("日历与系统监控同尺寸", ModuleID.calendar.gridSpan == ModuleID.systemMonitor.gridSpan)
+expect("快捷应用落在第二行左侧", def.placement(of: .quickApps) == IslandPlacement(module: .quickApps, col: 0, row: 1, span: GridSpan(3, 2)))
+expect("系统监控落在第二行中间", def.placement(of: .systemMonitor) == IslandPlacement(module: .systemMonitor, col: 3, row: 1, span: GridSpan(2, 2)))
+expect("天气占 2×1", ModuleID.weather.gridSpan == GridSpan(2, 1))
+expect("天气落在第三行右侧（填掉日历下方的洞）", def.placement(of: .weather) == IslandPlacement(module: .weather, col: 5, row: 2, span: GridSpan(2, 1)))
+expect("天气是组件型（点格子不开浮层）", ModuleID.weather.presentation == .widget && !ModuleID.weather.opensPageFromGrid)
+expect("剪贴板在首位", def.placement(of: .clipboard)?.col == 0 && def.placement(of: .clipboard)?.row == 0)
+expect("窗口高度 308", IslandMetrics.islandHeight(rows: def.rowCount) == 308)
+
+// 2. 落位约束
+var layout = def
+expect("落到被占格失败", !layout.move(.json, toCol: 0, row: 0))
+expect("越界（列）失败", !layout.move(.json, toCol: 8, row: 0))
+expect("越界（行）失败", !layout.move(.quickApps, toCol: 0, row: 5))
+expect("负数失败", !layout.move(.json, toCol: -1, row: 0))
+expect("落到空格成功", layout.move(.json, toCol: 6, row: 4))
+expect("落位后无重叠", !overlapping(layout))
+expect("同一位置重复落位视为合法", layout.move(.json, toCol: 6, row: 4))
+
+// 3. 紧凑化
+var compacted = layout
+compacted.compact()
+expect("紧凑化后无重叠", !overlapping(compacted))
+expect("紧凑化幂等", {
+    let before = compacted
+    compacted.compact()
+    return compacted == before
+}())
+expect("紧凑化把 json 上提（6,4 → 6,3：第 6 列 0–2 行被日历和天气占着）", compacted.placement(of: .json)?.col == 6 && compacted.placement(of: .json)?.row == 3)
+expect("紧凑化不改工具顺序", compacted.modules == layout.modules)
+
+// 4. 序列化
+let encoded = try! JSONEncoder().encode(def)
+let decoded = try! JSONDecoder().decode(IslandLayout.self, from: encoded)
+expect("序列化往返一致", decoded == def)
+
+// 5. 清洗
+let broken = IslandLayout(placements: [
+    IslandPlacement(module: .clipboard, col: 0, row: 0, span: .single),
+    IslandPlacement(module: .clipboard, col: 3, row: 0, span: .single),
+    IslandPlacement(module: .json, col: 0, row: 0, span: .single),
+    IslandPlacement(module: .calendar, col: 7, row: 5, span: GridSpan(2, 2)),
+])
+expect("清洗后去重", broken.modules.filter { $0 == .clipboard }.count == 1)
+expect("清洗后无重叠", !overlapping(broken))
+expect("清洗后不越界", broken.placements.allSatisfy {
+    $0.col >= 0 && $0.row >= 0
+        && $0.col + $0.span.cols <= IslandLayout.columns
+        && $0.row + $0.span.rows <= IslandLayout.maxRows
+})
+expect("清洗时 span 以当前定义为准", broken.placement(of: .calendar)?.span == GridSpan(2, 2))
+
+// 6. 补齐缺失工具（版本升级路径）
+var partial = IslandLayout(placements: [IslandPlacement(module: .clipboard, col: 0, row: 0, span: .single)])
+expect("缺项待补", partial.modules.count == 1)
+partial.ensureAllModules()
+expect("补齐后含全部工具", Set(partial.modules) == Set(ModuleID.allCases))
+expect("补齐后无重叠", !overlapping(partial))
+
+// 7. 空布局
+let empty = IslandLayout(placements: [])
+expect("空布局行数为 1", empty.rowCount == 1)
+expect("空布局可落位", { var e = empty; return e.placeFirstFree(.quickApps) }())
+
+// 8. 几何
+expect("列间距 84", IslandMetrics.pitch == 84)
+expect("内容宽度 580（7 列）", IslandMetrics.contentWidth == 580)
+expect("岛宽 604", IslandMetrics.islandWidth == 604)
+expect("1×1 尺寸 76", IslandMetrics.size(for: .single) == CGSize(width: 76, height: 76))
+expect("2×2 尺寸 160", IslandMetrics.size(for: GridSpan(2, 2)) == CGSize(width: 160, height: 160))
+expect("2×1 尺寸 160×76", IslandMetrics.size(for: GridSpan(2, 1)) == CGSize(width: 160, height: 76))
+expect("3×2 尺寸 244×160", IslandMetrics.size(for: GridSpan(3, 2)) == CGSize(width: 244, height: 160))
+expect("3×3 尺寸 244×244", IslandMetrics.size(for: GridSpan(3, 3)) == CGSize(width: 244, height: 244))
+expect("末列贴住右边", {
+    let p = IslandPlacement(module: .quickApps, col: 4, row: 0, span: GridSpan(3, 2))
+    let o = IslandMetrics.offset(for: p)
+    return o.x + 244 == IslandMetrics.islandWidth - IslandMetrics.sidePad
+}())
+
+print("=== LAYOUT TEST \(failures == 0 ? "PASSED" : "FAILED") (\(checks - failures)/\(checks)) ===")
+exit(failures == 0 ? 0 : 1)

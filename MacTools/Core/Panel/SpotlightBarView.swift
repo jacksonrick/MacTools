@@ -1,48 +1,25 @@
 import AppKit
 import SwiftUI
 
-/// 顶部工具条：左侧输入框 + 右侧四个圆形功能按钮（Spotlight 式）。
-/// 输入框始终可见、始终持有焦点；Tab 循环切换激活的功能。
+/// 工具浮层顶部输入框。
+///
+/// 重构后它只剩输入框：右侧的四个圆形按钮随"Tab 切工具"一起删除
+/// —— 换工具回网格点，或用快捷键直达，输入框宽度因此拉到 788 全长。
 struct SpotlightBarView: View {
     let router: HUDRouter
     let settings: SettingsStore
+    let module: ModuleID
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.forceSolidSurfaces) private var forceSolid
 
     static var width: CGFloat { PanelPositioner.contentWidth }
-    static let height: CGFloat = 58
-    private let circleSize: CGFloat = 52
-    private let gap: CGFloat = 10
-    private let inputGap: CGFloat = 12
-
-    private var inputWidth: CGFloat {
-        // 按钮数量跟随设置里的功能排序（新增功能后不用再改这里）。
-        let count = CGFloat(max(router.orderedModules.count, 1))
-        return Self.width - (circleSize * count + gap * (count - 1)) - inputGap
-    }
+    static let height: CGFloat = PanelPositioner.toolbarHeight
 
     var body: some View {
-        HStack(spacing: inputGap) {
-            inputCapsule
-                .frame(width: inputWidth)
-            HStack(spacing: gap) {
-                ForEach(router.orderedModules) { module in
-                    circleButton(for: module)
-                }
-            }
-        }
-        .frame(width: Self.width, height: Self.height)
-    }
-
-    // MARK: 输入框
-
-    private var inputCapsule: some View {
         HStack(spacing: 10) {
-            Image(systemName: leadingSymbol)
+            Image(systemName: module.symbol)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(router.currentModule == nil ? Color.secondary : Color.accentColor)
+                .foregroundStyle(module.tint)
                 .frame(width: 18)
 
             // 文字与光标都由输入框自己绘制：这样左右键移动光标、点击定位、拖选、
@@ -67,82 +44,32 @@ struct SpotlightBarView: View {
         .onTapGesture { router.requestFocus() }
     }
 
-    private var leadingSymbol: String {
-        router.currentModule?.symbol ?? "magnifyingglass"
-    }
-
     private var fieldFont: NSFont {
-        if case .module(.calculator) = router.level {
-            return .monospacedSystemFont(ofSize: 17, weight: .regular)
-        }
-        return .systemFont(ofSize: 17)
+        module == .calculator
+            ? .monospacedSystemFont(ofSize: 17, weight: .regular)
+            : .systemFont(ofSize: 17)
     }
 
     /// 输入框为空时的提示文字（由 NSTextField 自己绘制，光标自然落在它前面）。
     private var placeholderText: String {
-        switch router.level {
-        case .hidden, .bar:
-            return "Tab 切换功能"
-        case .module(.clipboard):
-            return "搜索剪贴板"
-        case .module(.translation):
-            return "输入翻译文本"
-        case .module(.calculator):
-            return "输入计算表达式"
-        case .module(.json):
-            return "粘贴 JSON 后回车格式化"
-        case .module(.screenshot):
-            return "回车开始截图"
+        switch module {
+        case .clipboard: "搜索剪贴板"
+        case .translation: "输入翻译文本"
+        case .calculator: "输入计算表达式"
+        case .json: "粘贴 JSON 后回车格式化"
+        case .quickApps: "搜索应用"
+        case .screenshot, .calendar, .systemMonitor, .weather: ""
         }
     }
 
+    /// 只在**绑定了快捷键**时显示键位提示。
+    ///
+    /// "⎋ 关闭" 不放在这里：肩部右上角已经有一份，两处并排出现会读成两个不同的操作。
+    /// 输入框这一侧的提示只用来回答"我下次怎么直达这个工具"。
     @ViewBuilder
     private var trailingHint: some View {
-        HStack(spacing: 4) {
-            KeyCap(text: "Tab")
-            Text("切换")
-                .font(Typography.keyCap)
-                .foregroundStyle(.tertiary)
-        }
-    }
-
-    // MARK: 圆形按钮
-
-    @ViewBuilder
-    private func circleButton(for module: ModuleID) -> some View {
-        let active = router.currentModule == module
-
-        Button {
-            router.switchTo(module)
-        } label: {
-            Image(systemName: module.symbol)
-                .font(.system(size: 19, weight: .medium))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(active ? Color.white : Color.primary.opacity(0.82))
-                .frame(width: circleSize, height: circleSize)
-                .background { circleBackground(active: active) }
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .help("\(module.title)（\(module.subtitle)）")
-        .animation(Motion.resolve(Motion.settingSwitch, reduceMotion: reduceMotion), value: active)
-    }
-
-    @ViewBuilder
-    private func circleBackground(active: Bool) -> some View {
-        if active {
-            Circle()
-                .fill(Color.accentColor)
-                .shadow(color: Color.accentColor.opacity(0.45), radius: 12, y: 3)
-        } else if reduceTransparency || forceSolid {
-            Circle()
-                .fill(Color(nsColor: .windowBackgroundColor))
-                .overlay { Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 1) }
-        } else {
-            Circle()
-                .fill(Color.white.opacity(0.04))
-                .glassEffect(.regular, in: .circle)
+        if let shortcut = settings.shortcut(for: module) {
+            KeyCap(text: shortcut.displayString)
         }
     }
 }

@@ -1,9 +1,39 @@
 import Foundation
 import Observation
 
+/// 菜单栏图标样式。
+///
+/// 五档里有三档直接用**工具自己的符号**（剪贴板 / 截图 / 计算器）——
+/// 菜单栏那一格只有 16pt 宽，抽象图标（魔杖、圆点）辨识度低，
+/// 而工具图标一眼就能和「这个 App 是干什么的」对上。
 enum MenuBarIconMode: String, Codable, CaseIterable, Sendable {
     case symbol
     case dot
+    case clipboard
+    case camera
+    case calculator
+
+    /// SF Symbol 名。
+    var symbolName: String {
+        switch self {
+        case .symbol: "wand.and.stars"
+        case .dot: "circle.fill"
+        case .clipboard: "doc.on.clipboard"
+        case .camera: "camera.viewfinder"
+        case .calculator: "equal.square"
+        }
+    }
+
+    /// 设置页里的名字。
+    var title: String {
+        switch self {
+        case .symbol: "魔杖"
+        case .dot: "圆点"
+        case .clipboard: "剪贴板"
+        case .camera: "截图"
+        case .calculator: "计算器"
+        }
+    }
 }
 
 /// 唯一状态源：所有设置即时生效、无保存按钮。
@@ -17,6 +47,7 @@ final class SettingsStore {
         static let displayCount = "clip.displayCount"
         static let maxClipBytes = "clip.maxClipBytes"
         static let hotkeys = "hud.hotkeys"
+        /// 旧版的工具条顺序，仅用于把老用户的排列迁移到网格布局。
         static let moduleOrder = "hud.moduleOrder"
         static let launchAtLogin = "general.launchAtLogin"
         static let menuBarIcon = "general.menuBarIcon"
@@ -24,19 +55,68 @@ final class SettingsStore {
         static let targetLanguage = "translation.targetLanguage"
         static let providerTTS = "translation.providerTTS"
         static let screenshotDir = "screenshot.directory"
+        static let islandLayout = "island.layout"
+        /// 布局"尺寸改版"的版本号。格子尺寸变了，旧落位就必须上提一次（见 `loadIslandLayout`）。
+        static let islandLayoutVersion = "island.layoutVersion"
+        static let islandHoverEnabled = "island.hoverEnabled"
+        static let islandHoverDelay = "island.hoverDelay"
+        static let islandDisableFullScreen = "island.disableFullScreen"
+        static let islandMonitorInterval = "island.monitorInterval"
+        static let quickApps = "quickApps.items"
+        static let islandMigrated = "meta.islandMigratedV2"
+        // 天气（和风）
+        static let weatherAPIHost = "weather.apiHost"
+        static let weatherAPIKey = "weather.apiKey"
+        static let weatherCity = "weather.city"
+        /// 城市名解析出来的 LocationID 与展示名，都是缓存：解析一次能用很久。
+        static let weatherResolvedID = "weather.resolvedID"
+        static let weatherResolvedLabel = "weather.resolvedLabel"
+        /// GeoAPI 返回的**纯城市名**（"上海"，不含省份）。网格右下角只放得下这个，
+        /// 带省份的 `resolvedLabel` 是给设置页看的。
+        static let weatherResolvedName = "weather.resolvedName"
+        static let weatherResolvedCity = "weather.resolvedCity"
+        /// 最后一次成功的天气快照（冷启动先显示它，避免一上来是 "—°"）。
+        static let weatherSnapshot = "weather.snapshot"
     }
 
+    /// 剪贴板上限：最多 500 条、单条最多 256 KB。
+    ///
+    /// 500 条 × 256 KB 是这两个滑杆的物理边界：再往上滑，库文件的体积和
+    /// 全量 FTS 索引的写入开销都不划算（而且历史本来就是"最近用过的东西"，
+    /// 翻到第 500 条以外的概率极低）。
     static let defaultsRange = (
-        maxClips: 100...5000,
+        maxClips: 100...500,
         displayCount: 10...100,
-        maxClipBytes: 10 * 1024...(1024 * 1024)
+        maxClipBytes: 8 * 1024...(256 * 1024)
     )
 
-    /// 功能在浮窗里的默认顺序（= 声明顺序）。
+    /// 条数滑杆的步长（100–500 之间分 9 档，太少会跳得难受）。
+    static let maxClipsStep = 50
+    /// 单条字节滑杆的步长。4 KB 一档：上限 256 KB 和默认的 100 KB 都正好落在档位上
+    /// （10 KB 的步长到不了 256，8 KB 的步长又踩不到 100）。
+    static let maxClipBytesStep = 4 * 1024
+
+    /// 功能在网格里的默认顺序（= 声明顺序）。
     static var defaultOrder: [ModuleID] { ModuleID.allCases }
 
+    /// 悬停触发延迟档位（秒）。0.1–0.5，够密也够短：
+    /// 再短会误触（鼠标横向扫过菜单栏就弹），再长就开始觉得"怎么还不出来"。
+    static let hoverDelayOptions: [Double] = [0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50]
+
+    /// 系统监控刷新间隔（秒）。1–5 秒、整秒：再短就是每秒一次 mach 调用（岛还开着时
+    /// 每秒唤醒一次 CPU 采样没必要），再长数字就成了"历史值"。
+    static let monitorIntervalRange: ClosedRange<Double> = 1...5
+    static let defaultMonitorInterval: Double = 2
+
+    /// 和风天气默认 API 地址。
+    ///
+    /// 2025 年之后注册的账号都改成了账号专属 Host（`xxx.re.qweatherapi.com`），
+    /// 这个公共域名只对老账号有效 —— 所以它是**默认值**而不是写死的地址，
+    /// 设置页里可以改。填错时 `403` 会明确提示"Host 与 Key 不匹配"。
+    /// `nonisolated`：网络层（非主线程）也要读它拼地址。
+    nonisolated static let defaultWeatherHost = "devapi.qweather.com"
+
     static let defaultShortcuts: [HotkeyManager.Action: HotkeyManager.Shortcut] = [
-        .toggleHUD: .init(keyCode: 49, modifiers: HotkeyManager.carbonOption),          // ⌥Space
         .screenshot: .init(keyCode: 21, modifiers: HotkeyManager.carbonOption | HotkeyManager.carbonShift),   // ⌥⇧4
         .selectionTranslate: .init(keyCode: 17, modifiers: HotkeyManager.carbonOption), // ⌥T
     ]
@@ -47,6 +127,12 @@ final class SettingsStore {
     @ObservationIgnored var onMaxClipsReduced: ((Int) -> Void)?
     /// 单条最大字节变化（不回溯删除已有数据）。
     @ObservationIgnored var onMaxClipBytesChanged: ((Int) -> Void)?
+    /// 网格布局变化（行数可能变了，窗口高度要跟着调）。
+    @ObservationIgnored var onIslandLayoutChanged: ((Int) -> Void)?
+    /// 菜单栏图标样式变化：`NSStatusItem` 不会自己重读设置，必须显式刷新。
+    @ObservationIgnored var onMenuBarIconChanged: (() -> Void)?
+    /// 天气配置（地址 / 密钥 / 城市）变化：清冷却，网格开着就重拉一次。
+    @ObservationIgnored var onWeatherConfigChanged: (() -> Void)?
 
     var maxClips: Int {
         didSet {
@@ -73,10 +159,123 @@ final class SettingsStore {
         }
     }
 
-    /// 功能在浮窗工具条上的顺序，也是 Tab 循环与 ⌘1–N 的顺序。
-    /// 唤起时直接进入第一个。
-    var moduleOrder: [ModuleID] {
-        didSet { saveModuleOrder() }
+    // MARK: - 灵动岛
+
+    /// 网格布局。尺寸由 `ModuleID.gridSpan` 决定，这里只存落位。
+    var islandLayout: IslandLayout {
+        didSet {
+            saveIslandLayout()
+            onIslandLayoutChanged?(islandLayout.rowCount)
+        }
+    }
+
+    /// 鼠标移到刘海附近是否展开网格。
+    var islandHoverEnabled: Bool {
+        didSet {
+            persist(Key.islandHoverEnabled) { [database, islandHoverEnabled] in
+                database.setBool(islandHoverEnabled, forKey: Key.islandHoverEnabled)
+            }
+        }
+    }
+
+    /// 悬停停留多久才展开（见 `hoverDelayOptions`）。
+    var islandHoverDelay: Double {
+        didSet {
+            persist(Key.islandHoverDelay) { [database, islandHoverDelay] in
+                database.setDouble(islandHoverDelay, forKey: Key.islandHoverDelay)
+            }
+        }
+    }
+
+    /// 全屏应用里禁用悬停：看视频时鼠标扫过顶部不该弹东西。
+    var islandDisableInFullScreen: Bool {
+        didSet {
+            persist(Key.islandDisableFullScreen) { [database, islandDisableInFullScreen] in
+                database.setBool(islandDisableInFullScreen, forKey: Key.islandDisableFullScreen)
+            }
+        }
+    }
+
+    /// 系统监控的刷新间隔（秒，1–5），只在网格展开时生效。
+    var islandMonitorInterval: Double {
+        didSet {
+            persist(Key.islandMonitorInterval) { [database, islandMonitorInterval] in
+                database.setDouble(islandMonitorInterval, forKey: Key.islandMonitorInterval)
+            }
+        }
+    }
+
+    /// 快捷应用的 .app 路径，顺序即九宫格顺序。
+    var quickApps: [String] {
+        didSet { saveQuickApps() }
+    }
+
+    // MARK: - 天气（和风）
+
+    /// 和风 API 地址。默认 `devapi.qweather.com`，新账号要换成控制台给的专属 Host。
+    var weatherAPIHost: String {
+        didSet {
+            persist(Key.weatherAPIHost) { [database, weatherAPIHost] in
+                database.setString(weatherAPIHost, forKey: Key.weatherAPIHost)
+            }
+            onWeatherConfigChanged?()
+        }
+    }
+
+    /// 和风 API Key。
+    var weatherAPIKey: String {
+        didSet {
+            persist(Key.weatherAPIKey) { [database, weatherAPIKey] in
+                database.setString(weatherAPIKey, forKey: Key.weatherAPIKey)
+            }
+            onWeatherConfigChanged?()
+        }
+    }
+
+    /// 用户填的城市名（"北京"），也可以直接填 LocationID（"101010100"）。
+    var weatherCity: String {
+        didSet {
+            persist(Key.weatherCity) { [database, weatherCity] in
+                database.setString(weatherCity, forKey: Key.weatherCity)
+            }
+            onWeatherConfigChanged?()
+        }
+    }
+
+    /// 城市名解析出来的 LocationID。由 `WeatherStore` 写，不触发配置回调
+    /// （否则解析本身又会被当成"用户改了配置"，来回打转）。
+    var weatherResolvedID: String {
+        didSet {
+            persist(Key.weatherResolvedID) { [database, weatherResolvedID] in
+                database.setString(weatherResolvedID, forKey: Key.weatherResolvedID)
+            }
+        }
+    }
+
+    var weatherResolvedLabel: String {
+        didSet {
+            persist(Key.weatherResolvedLabel) { [database, weatherResolvedLabel] in
+                database.setString(weatherResolvedLabel, forKey: Key.weatherResolvedLabel)
+            }
+        }
+    }
+
+    /// 接口返回的城市名（"上海"）。网格右下角拿它跟更新时间拼成 "上海 · 22:13"。
+    var weatherResolvedName: String {
+        didSet {
+            persist(Key.weatherResolvedName) { [database, weatherResolvedName] in
+                database.setString(weatherResolvedName, forKey: Key.weatherResolvedName)
+            }
+        }
+    }
+
+    /// 上一次解析时用的城市名。和 `weatherCity` 不一致就说明换了城市，需要重新解析。
+    var weatherResolvedCity: String {
+        didSet {
+            persist(Key.weatherResolvedCity) { [database, weatherResolvedCity] in
+                database.setString(weatherResolvedCity, forKey: Key.weatherResolvedCity)
+            }
+        }
     }
 
     var hotkeys: [HotkeyManager.Action: HotkeyManager.Shortcut] {
@@ -96,6 +295,7 @@ final class SettingsStore {
             persist(Key.menuBarIcon) { [database, menuBarIconMode] in
                 database.setString(menuBarIconMode.rawValue, forKey: Key.menuBarIcon)
             }
+            onMenuBarIconChanged?()
         }
     }
 
@@ -134,14 +334,9 @@ final class SettingsStore {
     init(database: AppDatabase) {
         self.database = database
 
-        var savedMax = database.int(forKey: Key.maxClips) ?? 1000
-        // 一次性迁移：旧版本默认 500，现在统一提到 1000。只跑一次并写标记，
-        // 之后用户手动调小不会被下次启动又改回去。
-        let migratedKey = "meta.maxClipsMigrated1000"
-        if database.bool(forKey: migratedKey) != true {
-            if savedMax < 1000 { savedMax = 1000 }
-            database.setBool(true, forKey: migratedKey)
-        }
+        // 老存档里可能是 1000 / 5000，一律夹回 500（上面那条一次性迁移已经没用：
+        // 现在的默认值就是上限，旧值全部落在界外，`min/max` 会替我们收口）。
+        let savedMax = database.int(forKey: Key.maxClips) ?? Self.defaultsRange.maxClips.upperBound
         maxClips = min(max(savedMax, Self.defaultsRange.maxClips.lowerBound), Self.defaultsRange.maxClips.upperBound)
 
         let savedDisplay = database.int(forKey: Key.displayCount) ?? 50
@@ -150,8 +345,28 @@ final class SettingsStore {
         let savedBytes = database.int(forKey: Key.maxClipBytes) ?? 100 * 1024
         maxClipBytes = min(max(savedBytes, Self.defaultsRange.maxClipBytes.lowerBound), Self.defaultsRange.maxClipBytes.upperBound)
 
-        moduleOrder = Self.loadModuleOrder(from: database)
+        let legacyOrder = Self.loadModuleOrder(from: database)
+        islandLayout = Self.loadIslandLayout(from: database, legacyOrder: legacyOrder)
         hotkeys = Self.loadHotkeys(from: database)
+
+        islandHoverEnabled = database.bool(forKey: Key.islandHoverEnabled) ?? true
+        // 旧存档里的 0.16 已经不在档位里（档位改成了 0.10–0.50 七档）→ 落到默认 0.20。
+        let savedDelay = database.double(forKey: Key.islandHoverDelay) ?? 0.20
+        islandHoverDelay = Self.hoverDelayOptions.contains(savedDelay) ? savedDelay : 0.20
+        islandDisableInFullScreen = database.bool(forKey: Key.islandDisableFullScreen) ?? true
+        // 老存档没有这一项 → 默认 2 秒；越界值（手改过库）夹回 1–5。
+        let savedInterval = database.double(forKey: Key.islandMonitorInterval) ?? Self.defaultMonitorInterval
+        islandMonitorInterval = min(max(savedInterval.rounded(), Self.monitorIntervalRange.lowerBound),
+                                    Self.monitorIntervalRange.upperBound)
+        quickApps = Self.loadQuickApps(from: database)
+
+        weatherAPIHost = database.string(forKey: Key.weatherAPIHost) ?? Self.defaultWeatherHost
+        weatherAPIKey = database.string(forKey: Key.weatherAPIKey) ?? ""
+        weatherCity = database.string(forKey: Key.weatherCity) ?? ""
+        weatherResolvedID = database.string(forKey: Key.weatherResolvedID) ?? ""
+        weatherResolvedLabel = database.string(forKey: Key.weatherResolvedLabel) ?? ""
+        weatherResolvedName = database.string(forKey: Key.weatherResolvedName) ?? ""
+        weatherResolvedCity = database.string(forKey: Key.weatherResolvedCity) ?? ""
 
         launchAtLogin = database.bool(forKey: Key.launchAtLogin) ?? false
         menuBarIconMode = MenuBarIconMode(rawValue: database.string(forKey: Key.menuBarIcon) ?? "") ?? .symbol
@@ -164,25 +379,26 @@ final class SettingsStore {
 
     // MARK: - 派生值
 
-    /// 排序后的功能列表（保证非空：数据库被写坏时回落到默认顺序）。
+    /// 当前布局里的工具顺序（保证非空：数据库被写坏时回落到默认顺序）。
     var orderedModules: [ModuleID] {
-        moduleOrder.isEmpty ? Self.defaultOrder : moduleOrder
+        islandLayout.modules.isEmpty ? Self.defaultOrder : islandLayout.modules
     }
 
-    /// 排序第一的功能 = 唤起时默认打开的功能。
-    var primaryModule: ModuleID {
-        orderedModules.first ?? .clipboard
+    /// 某个工具当前绑定的快捷键（动作型入口直接读 `hotkeys`）。
+    func shortcut(for module: ModuleID) -> HotkeyManager.Shortcut? {
+        guard let action = HotkeyManager.Action(module: module) else { return nil }
+        return hotkeys[action]
     }
 
-    /// 拖动排序：把 `source` 移到 `target` 所在的位置。
-    func moveModule(_ source: ModuleID, to target: ModuleID) {
-        guard source != target else { return }
-        var list = orderedModules
-        guard let from = list.firstIndex(of: source),
-              let to = list.firstIndex(of: target) else { return }
-        list.remove(at: from)
-        list.insert(source, at: to)
-        moduleOrder = list
+    /// 设置刷新间隔（滑杆走这里，值会被夹到 1–5 的整秒）。
+    func setIslandMonitorInterval(_ value: Double) {
+        islandMonitorInterval = min(max(value.rounded(), Self.monitorIntervalRange.lowerBound),
+                                    Self.monitorIntervalRange.upperBound)
+    }
+
+    /// 重置网格布局为默认排列。
+    func resetIslandLayout() {
+        islandLayout = .makeDefault()
     }
 
     // MARK: - 修正入口（UI 不走 setter 直接赋值，避免越界）
@@ -198,10 +414,13 @@ final class SettingsStore {
     }
 
     func setMaxClipBytes(_ value: Int) {
-        let step = 10 * 1024
+        let step = Self.maxClipBytesStep
         let lower = Self.defaultsRange.maxClipBytes.lowerBound
         let upper = Self.defaultsRange.maxClipBytes.upperBound
-        let snapped = (min(max(value, lower), upper) / step) * step
+        // 先夹再取整：取整会往下抹一档，不夹的话 3 MB 会抹成 3 MB（没变），
+        // 夹过之后最多只差半个步长，末位永远能落到 256 KB。
+        let clamped = min(max(value, lower), upper)
+        let snapped = clamped == upper ? upper : (clamped / step) * step
         maxClipBytes = min(max(snapped, lower), upper)
     }
 
@@ -242,10 +461,64 @@ final class SettingsStore {
         for write in writes.values { write() }
     }
 
-    private func saveModuleOrder() {
-        let raw = moduleOrder.map(\.rawValue)
-        guard let data = try? JSONEncoder().encode(raw) else { return }
-        persist(Key.moduleOrder) { [database] in database.setData(data, forKey: Key.moduleOrder) }
+    private func saveIslandLayout() {
+        guard let data = try? JSONEncoder().encode(islandLayout) else { return }
+        persist(Key.islandLayout) { [database] in database.setData(data, forKey: Key.islandLayout) }
+    }
+
+    private func saveQuickApps() {
+        guard let data = try? JSONEncoder().encode(quickApps) else { return }
+        persist(Key.quickApps) { [database] in database.setData(data, forKey: Key.quickApps) }
+    }
+
+    /// 读布局。旧用户没有 `island.layout`，用他们在旧工具条里排过的顺序生成默认网格，
+    /// 这样升级后的第一眼仍然是自己熟悉的排列。
+    ///
+    /// 布局改版的版本号：
+    /// - 2 = 日历 3×2 → 3×3
+    /// - 3 = 日历 3×3 → 2×2
+    /// - 4 = 网格 8 列 → 7 列
+    ///
+    /// 前两次只是"格子变大变小"，落位按新尺寸重排后再 `compact()` 上提就能把洞填掉。
+    /// 第 4 次是**列数**变了：8 列下的落位在 7 列里可能越界、也可能在第 6 列留一条孤零零的洞，
+    /// 而 `compact()` 只上提不左移，修不了 —— 所以这次直接按用户现有的工具顺序重排一遍。
+    private static let islandLayoutVersion = 4
+
+    private static func loadIslandLayout(from database: AppDatabase, legacyOrder: [ModuleID]) -> IslandLayout {
+        var layout: IslandLayout
+        if let data = database.data(forKey: Key.islandLayout),
+           let stored = try? JSONDecoder().decode(IslandLayout.self, from: data) {
+            layout = stored
+        } else {
+            layout = .makeDefault(order: legacyOrder)
+        }
+        // 新版本新增的工具必须补进来，否则入口直接消失。
+        layout.ensureAllModules()
+
+        let savedVersion = database.int(forKey: Key.islandLayoutVersion) ?? 1
+        if savedVersion < Self.islandLayoutVersion {
+            // 顺序（数组顺序）是用户排的，保留；落位按新列数重算。
+            layout = .makeDefault(order: layout.modules.isEmpty ? legacyOrder : layout.modules)
+            // 重排后的落位要立刻写回去：否则下次启动读到还是旧落位，
+            // 而版本号已经是新的，那个洞就再也填不掉了。
+            if let data = try? JSONEncoder().encode(layout) {
+                database.setData(data, forKey: Key.islandLayout)
+            }
+            database.setInt(Self.islandLayoutVersion, forKey: Key.islandLayoutVersion)
+        }
+
+        if database.bool(forKey: Key.islandMigrated) != true {
+            database.setBool(true, forKey: Key.islandMigrated)
+        }
+        return layout
+    }
+
+    private static func loadQuickApps(from database: AppDatabase) -> [String] {
+        guard let data = database.data(forKey: Key.quickApps),
+              let paths = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return paths
     }
 
     private func saveHotkeys() {

@@ -5,29 +5,57 @@ import Carbon.HIToolbox
 @MainActor
 final class HotkeyManager {
 
+    /// 全局快捷键入口。
+    ///
+    /// 重构后「唤起浮窗」这个入口不存在了（网格只由鼠标触发），
+    /// 所以每个 case 要么直达某个工具的浮层，要么是独立动作。
+    /// rawValue 与旧版本保持兼容：`clipboard` / `calculator` / `screenshot` /
+    /// `selectionTranslate` 的键名不变，旧存档能直接读出来；`toggleHUD` 读不到就被丢弃。
     enum Action: String, CaseIterable, Codable, Sendable {
-        case toggleHUD
         case clipboard
+        case translation
         case calculator
+        case json
         case screenshot
         case selectionTranslate
 
         var displayName: String {
             switch self {
-            case .toggleHUD: "唤起浮窗"
-            case .clipboard: "打开剪贴板"
-            case .calculator: "打开计算器"
+            case .clipboard: "剪贴板"
+            case .translation: "翻译"
+            case .calculator: "计算器"
+            case .json: "JSON"
             case .screenshot: "截图"
             case .selectionTranslate: "划词翻译"
             }
         }
 
-        /// 直达某个功能的入口：默认不绑定，由用户在设置页自行录制。
+        /// 有浮层的工具入口。
+        ///
+        /// 快捷应用曾经也在这里，但它的浮层现在已经没有入口了（宫格本身就是启动器），
+        /// 留一条"打开快速启动浮层"的快捷键只是给用户一个没有意义的设置项。
         var targetModule: ModuleID? {
             switch self {
             case .clipboard: .clipboard
+            case .translation: .translation
             case .calculator: .calculator
-            default: nil
+            case .json: .json
+            case .screenshot, .selectionTranslate: nil
+            }
+        }
+
+        /// 动作型入口（不建浮层，按下即执行）。
+        var isAction: Bool { targetModule == nil }
+
+        init?(module: ModuleID) {
+            guard module.presentation == .page else { return nil }
+            switch module {
+            case .clipboard: self = .clipboard
+            case .translation: self = .translation
+            case .calculator: self = .calculator
+            case .json: self = .json
+            // 快捷应用没有快捷键入口（浮层已无入口，宫格本身就能启动）。
+            case .quickApps, .systemMonitor, .screenshot, .calendar, .weather: return nil
             }
         }
     }

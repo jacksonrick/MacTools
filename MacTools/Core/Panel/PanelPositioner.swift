@@ -1,17 +1,40 @@
 import AppKit
 
-enum PanelPositioner {
-    /// 面板尺寸固定，不做运行时 resize（PRD 3.1 约束 2）。
-    /// 高度按「上留白 + 工具条 + 间距 + 最高卡片 + 下留白」标定，跟随卡片收敛后整体更矮，
-    /// 同样以 0.60 锚点居中时工具条自然落在屏幕偏上位置，不再贴着屏幕顶端。
-    static let panelSize = CGSize(width: 820, height: 540)
+/// 浮层锚点。工具浮层顶部贴齐屏幕顶（从刘海垂下），其余场景仍居中。
+enum PanelAnchor {
+    case top
+    case center
+}
 
-    /// 工具条与内容卡片的统一宽度（面板两侧各留 16）。
+enum PanelPositioner {
+
+    // MARK: - 尺寸
+
+    /// 工具浮层与网格共用的内容宽度（两侧各留 16）。
     static let contentWidth: CGFloat = 788
-    /// 工具条相对面板顶部的间距。
-    static let topInset: CGFloat = 24
-    /// 工具条与内容卡片之间的间距。
+    /// 工具浮层宽度，同时也是窗口宽度（顶角是直角，没有外扩）。
+    static let panelWidth: CGFloat = 820
+    /// 输入框高度。
+    static let toolbarHeight: CGFloat = 58
+    /// 输入框与卡片之间的间距。
     static let contentGap: CGFloat = 12
+    /// 面板底部留白。
+    static let bottomPad: CGFloat = 16
+    /// 刘海肩部：搜索框若贴顶，光标会被刘海物理遮挡。
+    static let notchShoulder: CGFloat = 44
+    /// 无刘海屏的肩部。
+    static let plainShoulder: CGFloat = 12
+
+    /// 工具浮层的**测量用**初始高度（真正高度由 `NSHostingView.fittingSize` 决定）。
+    static var panelSize: CGSize { CGSize(width: panelWidth, height: 540) }
+    /// 自适应高度的上下限：太低放不下输入框，太高会盖住整块屏幕。
+    static let minPanelHeight: CGFloat = 220
+    static let maxPanelHeight: CGFloat = 620
+
+    /// 数据卡片统一高度（列表类需要稳定滚动区）。
+    static var cardHeight: CGFloat { 400 }
+
+    // MARK: - 屏幕
 
     /// 鼠标当前所在屏幕。
     static func activeScreen() -> NSScreen? {
@@ -22,22 +45,33 @@ enum PanelPositioner {
         return NSScreen.main ?? NSScreen.screens.first
     }
 
-    /// 锚点：屏幕高度 × 0.60（从底部算），面板中心对齐锚点。不跟随光标、不做边缘翻转。
-    static func origin(for screen: NSScreen) -> NSPoint {
+    /// 顶部锚定：水平居中、顶边贴屏幕顶。
+    static func topOrigin(for screen: NSScreen, size: CGSize) -> NSPoint {
+        let frame = screen.frame
+        var x = frame.midX - size.width / 2
+        let y = frame.maxY - size.height
+        x = min(max(x, frame.minX), frame.maxX - size.width)
+        return NSPoint(x: x.rounded(), y: y.rounded())
+    }
+
+    /// 居中：屏幕高度 × 0.60（从底部算）。仅设置窗之类的兜底场景用。
+    static func centeredOrigin(for screen: NSScreen, size: CGSize) -> NSPoint {
         let frame = screen.frame
         let anchorY = frame.minY + frame.height * 0.60
-        var x = frame.midX - panelSize.width / 2
-        var y = anchorY - panelSize.height / 2
-
-        // 仅做安全收敛，保证面板完整落在屏幕内。
-        x = min(max(x, frame.minX), frame.maxX - panelSize.width)
-        y = min(max(y, frame.minY), frame.maxY - panelSize.height)
+        var x = frame.midX - size.width / 2
+        var y = anchorY - size.height / 2
+        x = min(max(x, frame.minX), frame.maxX - size.width)
+        y = min(max(y, frame.minY), frame.maxY - size.height)
         return NSPoint(x: x.rounded(), y: y.rounded())
     }
 
     @MainActor
-    static func apply(to panel: NSPanel) {
+    static func apply(to panel: NSPanel, anchor: PanelAnchor) {
         guard let screen = activeScreen() else { return }
-        panel.setFrame(NSRect(origin: origin(for: screen), size: panelSize), display: false)
+        let size = panel.frame.size
+        let origin = anchor == .top
+            ? topOrigin(for: screen, size: size)
+            : centeredOrigin(for: screen, size: size)
+        panel.setFrame(NSRect(origin: origin, size: size), display: false)
     }
 }
