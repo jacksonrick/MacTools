@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MacTools · 四个新工具设计原型</title>
+<style>
+  :root{
+    --bg:#141416;
+    --panel:#1b1b1f;
+    --card:#212125;
+    --line:rgba(255,255,255,.09);
+    --line-strong:rgba(255,255,255,.14);
+    --text:rgba(255,255,255,.93);
+    --sub:rgba(255,255,255,.56);
+    --ter:rgba(255,255,255,.34);
+    --fill:rgba(255,255,255,.055);
+    --fill-2:rgba(255,255,255,.085);
+    --accent:#0A84FF;
+    --mint:#63E6BE;
+    --pink:#FF7EB6;
+    --yellow:#FFD60A;
+    --mono:ui-monospace,"SF Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box;-webkit-font-smoothing:antialiased}
+  body{
+    margin:0;padding:36px 24px 80px;
+    background:
+      radial-gradient(900px 500px at 20% -10%, #2a2340 0%, transparent 60%),
+      radial-gradient(700px 400px at 90% 0%, #17303a 0%, transparent 55%),
+      var(--bg);
+    color:var(--text);
+    font:13px/1.5 -apple-system,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
+  }
+  .hdr{max-width:900px;margin:0 auto 22px}
+  .hdr h1{font-size:19px;font-weight:650;margin:0 0 6px;letter-spacing:.2px}
+  .hdr p{margin:0;font-size:12px;color:var(--sub)}
+  .hdr code{font-family:var(--mono);font-size:11px;color:var(--ter)}
+  .views{display:flex;gap:6px;margin-top:16px;flex-wrap:wrap}
+  .views button{
+    font:inherit;font-size:12px;color:var(--sub);
+    background:var(--fill);border:1px solid var(--line);
+    padding:6px 13px;border-radius:20px;cursor:pointer;transition:.15s;
+  }
+  .views button:hover{color:var(--text);background:var(--fill-2)}
+  .views button.on{color:#fff;background:rgba(10,132,255,.9);border-color:transparent}
+  main{max-width:900px;margin:0 auto}
+  .view{display:none}
+  .view.on{display:block}
+  @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+  /* ---------- 浮层 ---------- */
+  .panel{
+    width:820px;max-width:100%;border-radius:26px;overflow:hidden;
+    background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,.015)),var(--panel);
+    border:1px solid var(--line);
+    box-shadow:0 26px 60px -18px rgba(0,0,0,.75),0 2px 0 rgba(255,255,255,.04) inset;
+  }
+  .shoulder{height:44px;display:flex;align-items:center;gap:10px;padding:0 24px}
+  .tile{
+    width:24px;height:24px;border-radius:7px;display:grid;place-items:center;
+    background:linear-gradient(160deg,var(--tint),color-mix(in srgb,var(--tint) 55%,#000));
+    box-shadow:0 3px 8px -2px color-mix(in srgb,var(--tint) 60%,transparent);
+  }
+  .tile svg{width:14px;height:14px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .shoulder .name{font-size:13px;font-weight:600}
+  .shoulder .sub{font-size:11px;color:var(--ter)}
+  .spacer{flex:1}
+  .kbd{
+    font:600 10.5px/1 -apple-system,system-ui;color:var(--sub);
+    background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.1);
+    padding:3px 6px;border-radius:5px;
+  }
+  .ghost{font-size:10.5px;color:var(--ter);margin-left:4px}
+
+  /* ---------- 卡片 ---------- */
+  .card{
+    width:788px;max-width:calc(100% - 32px);
+    height:430px;margin:0 auto 16px;padding:18px;border-radius:26px;
+    background:var(--card);border:1px solid rgba(255,255,255,.1);
+    box-shadow:0 12px 30px rgba(0,0,0,.28);
+    display:flex;flex-direction:column;
+  }
+  .tabs{display:flex;align-items:center;gap:4px;flex:0 0 auto}
+  .tabs button{
+    font:inherit;font-size:12px;color:var(--sub);
+    background:transparent;border:0;padding:5px 11px;border-radius:8px;cursor:pointer;
+    display:flex;gap:6px;align-items:center;transition:.12s;
+  }
+  .tabs button:hover{background:rgba(255,255,255,.05);color:var(--text)}
+  .tabs button.on{background:rgba(255,255,255,.1);color:var(--text);box-shadow:0 0 0 1px rgba(255,255,255,.06) inset}
+  .tabs button .k{font:600 9.5px/1 var(--mono);color:var(--ter)}
+  .tabs .right{margin-left:auto;display:flex;gap:8px;align-items:center}
+  .rule{height:1px;background:rgba(255,255,255,.07);margin:12px 0 12px}
+  .pane{display:none;flex:1;min-height:0;flex-direction:column;gap:10px}
+  .pane.on{display:flex}
+
+  /* ---------- 通用元件 ---------- */
+  .seg{display:inline-flex;background:rgba(255,255,255,.07);border-radius:8px;padding:2px;gap:2px}
+  .seg button{
+    font:inherit;font-size:11.5px;color:var(--sub);background:transparent;border:0;
+    padding:3px 10px;border-radius:6px;cursor:pointer;transition:.12s;white-space:nowrap;
+  }
+  .seg button:hover{color:var(--text)}
+  .seg button.on{background:rgba(255,255,255,.16);color:#fff}
+  .btn{
+    font:500 11.5px/1 -apple-system,system-ui;color:rgba(255,255,255,.86);
+    background:rgba(255,255,255,.08);border:0;border-radius:20px;
+    padding:6px 11px;cursor:pointer;display:inline-flex;gap:5px;align-items:center;transition:.12s;
+  }
+  .btn:hover{background:rgba(255,255,255,.14)}
+  .btn.primary{background:rgba(10,132,255,.92);color:#fff}
+  .btn.primary:hover{background:#2b95ff}
+  .btn.ghost{background:transparent;color:var(--ter);padding:5px 7px}
+  .btn.ghost:hover{background:rgba(255,255,255,.08);color:var(--text)}
+  .btn svg{width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+  .block-h{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--sub);margin-bottom:6px}
+  .meta{font:400 10px/1 var(--mono);color:var(--ter)}
+  .block-h .btn{margin-left:auto}
+  .editor{
+    background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08);border-radius:10px;
+    padding:10px 11px;font:12.5px/1.6 var(--mono);color:var(--text);
+    overflow:hidden;word-break:break-all;white-space:pre-wrap;
+  }
+  .editor.out{background:rgba(255,255,255,.025);color:rgba(255,255,255,.82)}
+  .editor .dim{color:var(--ter)}
+  .editor .bad{color:#FF8A8A}
+  .editor .hl{color:var(--mint)}
+  .ph{color:var(--ter)}
+  .field{
+    display:flex;align-items:center;gap:8px;
+    background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08);
+    border-radius:8px;padding:5px 8px;font:12px/1.4 var(--mono);color:var(--text);
+    min-width:0;
+  }
+  .field .lbl{font:400 10.5px/1 -apple-system,system-ui;color:var(--ter);flex:0 0 auto;letter-spacing:.2px}
+  .field .val{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .field .in{color:var(--ter)}
+  .cols{display:flex;gap:10px;flex:1;min-height:0}
+  .col{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+  .col .editor{flex:1}
+  .opts{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--ter)}
+  .foot{
+    margin-top:auto;padding-top:12px;font-size:11px;color:var(--ter);
+    display:flex;gap:6px;align-items:center;
+  }
+  .foot .st{color:var(--sub)}
+  .foot .ok{color:var(--mint)}
+  .foot .dot{color:rgba(255,255,255,.2)}
+  .chip{
+    font:500 10px/1 var(--mono);color:var(--sub);
+    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);
+    padding:3px 6px;border-radius:5px;cursor:pointer;
+  }
+  .chip:hover{color:var(--text);background:rgba(255,255,255,.1)}
+  .toggle{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--sub);cursor:pointer}
+  .toggle i{
+    width:26px;height:15px;border-radius:10px;background:rgba(255,255,255,.14);position:relative;transition:.15s;
+  }
+  .toggle i::after{
+    content:"";position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;
+    background:#fff;transition:.15s;
+  }
+  .toggle.on i{background:rgba(10,132,255,.9)}
+  .toggle.on i::after{transform:translateX(11px)}
+
+  .convmeta{background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);
+    border-radius:9px;padding:9px 11px;display:flex;flex-direction:column;gap:6px}
+  .convmeta .r{display:flex;align-items:baseline;gap:8px;font:10.5px/1.3 var(--mono);white-space:nowrap}
+  .convmeta .k{color:var(--ter);flex:0 0 auto}
+  .convmeta .n{color:rgba(255,255,255,.88);overflow:hidden;text-overflow:ellipsis}
+  .convmeta .s{margin-left:auto;color:var(--ter)}
+  .convmeta .hl{color:var(--mint);font-weight:600}
+
+  /* ---------- 摘要 ---------- */
+  .hashrow{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,.03)}
+  .hashrow .k{font:600 10.5px/1 var(--mono);color:var(--ter);width:62px;flex:0 0 auto}
+  .hashrow .v{font:11.5px/1.35 var(--mono);color:rgba(255,255,255,.85);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .hashrow .len{font:10px/1 var(--mono);color:rgba(255,255,255,.25)}
+
+  /* ---------- 图片 ---------- */
+  .drop{
+    flex:1;border:1px dashed rgba(255,255,255,.16);border-radius:12px;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+    color:var(--ter);background:rgba(255,255,255,.02);min-height:0;
+  }
+  .drop svg{width:24px;height:24px;stroke:rgba(255,255,255,.3);fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+  .thumb{
+    flex:1;border-radius:12px;position:relative;overflow:hidden;min-height:0;
+    background:
+      radial-gradient(120% 90% at 15% 10%, #ff8a5c 0%, transparent 55%),
+      radial-gradient(90% 80% at 85% 20%, #7a5cff 0%, transparent 60%),
+      radial-gradient(100% 100% at 60% 90%, #17c9a8 0%, transparent 55%),
+      linear-gradient(140deg,#2b3a67,#12131a);
+    border:1px solid rgba(255,255,255,.1);
+  }
+  .thumb .tag{position:absolute;left:10px;bottom:8px;font:10px/1 var(--mono);color:rgba(255,255,255,.75);background:rgba(0,0,0,.35);padding:4px 6px;border-radius:5px;backdrop-filter:blur(4px)}
+  .loupe{
+    position:absolute;left:52%;top:38%;width:74px;height:74px;border-radius:50%;
+    border:2px solid rgba(255,255,255,.9);
+    background:radial-gradient(circle at 48% 44%, #ffd7a1 0%, #ff8a5c 38%, #7a5cff 72%, #1b6fd6 100%);
+    box-shadow:0 0 0 1px rgba(0,0,0,.45),0 10px 24px rgba(0,0,0,.5);
+  }
+  .loupe::after{
+    content:"";position:absolute;left:50%;top:50%;width:1px;height:14px;background:rgba(255,255,255,.85);
+    transform:translate(-50%,-50%);
+  }
+  .loupe::before{
+    content:"";position:absolute;left:50%;top:50%;width:14px;height:1px;background:rgba(255,255,255,.85);
+    transform:translate(-50%,-50%);
+  }
+  .swatch{width:64px;height:64px;border-radius:14px;background:#FF8A5C;box-shadow:0 0 0 1px rgba(255,255,255,.14),0 8px 20px rgba(0,0,0,.35)}
+  .vals{display:flex;flex-direction:column;gap:4px}
+  .val-row{display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:7px;background:rgba(255,255,255,.03);cursor:pointer}
+  .val-row:hover{background:rgba(255,255,255,.07)}
+  .val-row .k{font-size:10px;color:var(--ter);width:52px;flex:0 0 auto}
+  .val-row .v{font:11.5px/1 var(--mono);color:rgba(255,255,255,.85)}
+  .recent{display:flex;gap:5px}
+  .recent span{width:18px;height:18px;border-radius:5px;box-shadow:0 0 0 1px rgba(255,255,255,.14)}
+  .bar{height:4px;border-radius:2px;background:rgba(255,255,255,.12);position:relative;width:110px}
+  .bar i{position:absolute;inset:0 auto 0 0;width:72%;border-radius:2px;background:rgba(255,255,255,.55)}
+
+  /* ---------- 独立窗口（图片工具） ---------- */
+  .win{
+    width:760px;max-width:100%;border-radius:12px;overflow:hidden;
+    background:var(--panel);border:1px solid rgba(255,255,255,.13);
+    box-shadow:0 40px 90px -30px rgba(0,0,0,.9),0 0 0 1px rgba(0,0,0,.55);
+  }
+  .titlebar{
+    height:38px;display:flex;align-items:center;gap:10px;padding:0 13px;
+    background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.022));
+    border-bottom:1px solid rgba(0,0,0,.42);
+  }
+  .lights{display:flex;gap:8px;flex:0 0 auto}
+  .lights i{width:12px;height:12px;border-radius:50%;display:block}
+  .lights i:nth-child(1){background:#FF5F57}
+  .lights i:nth-child(2){background:#FEBC2E}
+  .lights i:nth-child(3){background:#28C840}
+  .titlebar .title{font-size:12.5px;font-weight:600}
+  .titlebar .title em{font-weight:400;font-style:normal;color:var(--ter);font-size:10.5px;margin-left:8px}
+  .win .body{padding:15px 18px 16px;display:flex;flex-direction:column;height:518px}
+  .win .pane.on{display:flex}
+
+  /* 空态 */
+  .empty-win{width:392px;max-width:100%;border-radius:11px;overflow:hidden;background:var(--panel);
+    border:1px solid rgba(255,255,255,.11);box-shadow:0 22px 50px -24px rgba(0,0,0,.85)}
+  .empty-win .titlebar{height:30px;padding:0 11px;gap:7px}
+  .empty-win .lights i{width:9px;height:9px}
+  .empty-win .titlebar .title{font-size:11px}
+  .empty-win .body{padding:14px}
+  .drop.big{height:150px;gap:10px;font-size:12px}
+  .drop.big b{color:var(--sub);font-weight:500}
+  .drop.big small{font-size:10.5px;color:var(--ter)}
+  .drop.hot{border-color:rgba(10,132,255,.75);background:rgba(10,132,255,.1);color:#a9d4ff}
+
+  /* ---------- 取色（全屏覆盖层） ---------- */
+  .screen{
+    width:820px;max-width:100%;aspect-ratio:16/10;border-radius:14px;overflow:hidden;
+    position:relative;border:1px solid rgba(255,255,255,.14);
+    box-shadow:0 40px 90px -30px rgba(0,0,0,.9);
+  }
+  .wall{position:absolute;inset:0;background:
+      radial-gradient(58% 48% at 20% 24%, #ff8a5c 0%, transparent 62%),
+      radial-gradient(52% 46% at 76% 32%, #7a5cff 0%, transparent 64%),
+      radial-gradient(56% 54% at 56% 84%, #17c9a8 0%, transparent 60%),
+      linear-gradient(135deg,#1a1d2b,#0d0e14);}
+  .wall .fake{position:absolute;border-radius:10px;background:rgba(255,255,255,.07);
+    border:1px solid rgba(255,255,255,.09);backdrop-filter:blur(2px)}
+  .pick-hint{
+    position:absolute;left:50%;top:14px;transform:translateX(-50%);
+    font-size:11px;color:rgba(255,255,255,.86);white-space:nowrap;
+    background:rgba(18,18,22,.78);border:1px solid rgba(255,255,255,.14);
+    padding:7px 14px;border-radius:20px;backdrop-filter:blur(14px);
+    box-shadow:0 10px 26px rgba(0,0,0,.5);
+  }
+  .pick-hint b{color:#fff;font-weight:600}
+  .pick-hint .k2{font:600 9.5px/1 var(--mono);color:rgba(255,255,255,.55);
+    background:rgba(255,255,255,.1);padding:2px 4px;border-radius:4px;margin:0 2px}
+  .cursor{position:absolute;left:25%;top:33%;display:flex;align-items:center;gap:10px}
+  .magnifier{
+    width:132px;height:132px;border-radius:50%;position:relative;flex:0 0 auto;
+    border:2px solid rgba(255,255,255,.92);
+    background:
+      radial-gradient(circle at 48% 46%, #ffcfa6 0%, #ff8a5c 40%, #ef7048 74%, #c25f52 100%);
+    box-shadow:0 0 0 1px rgba(0,0,0,.6),0 16px 34px rgba(0,0,0,.6);
+    overflow:hidden;
+  }
+  /* 15×15 像素放大：每格约 8.8px */
+  .magnifier::before{
+    content:"";position:absolute;inset:0;
+    background-image:
+      repeating-linear-gradient(90deg, rgba(0,0,0,.14) 0 1px, transparent 1px 8.8px),
+      repeating-linear-gradient(0deg,  rgba(0,0,0,.14) 0 1px, transparent 1px 8.8px);
+  }
+  .magnifier .cross{position:absolute;left:50%;top:50%;width:12px;height:12px;
+    transform:translate(-50%,-50%);border:1.5px solid #fff;
+    box-shadow:0 0 0 1px rgba(0,0,0,.6)}
+  .magnifier .dot{position:absolute;left:50%;top:50%;width:3px;height:3px;border-radius:50%;
+    background:#fff;transform:translate(-50%,-50%);box-shadow:0 0 0 1px rgba(0,0,0,.55)}
+  .cv{
+    background:rgba(18,18,22,.82);border:1px solid rgba(255,255,255,.13);
+    border-radius:10px;padding:9px 11px;backdrop-filter:blur(14px);white-space:nowrap;
+    box-shadow:0 12px 26px rgba(0,0,0,.5);
+  }
+  .cv b{display:block;font:600 12.5px/1.3 var(--mono);color:#fff}
+  .cv span{display:block;font:10px/1.5 var(--mono);color:rgba(255,255,255,.5);margin-top:3px}
+  .toast{
+    display:inline-flex;align-items:center;gap:8px;margin-top:16px;
+    background:rgba(28,28,32,.9);border:1px solid rgba(255,255,255,.14);
+    border-radius:22px;padding:8px 15px;font-size:12px;color:rgba(255,255,255,.9);
+    box-shadow:0 14px 30px -10px rgba(0,0,0,.8);backdrop-filter:blur(14px);
+  }
+  .toast .sw{width:16px;height:16px;border-radius:5px;background:#FF8A5C;
+    box-shadow:0 0 0 1px rgba(255,255,255,.22)}
+  .toast .ok{color:var(--mint);font-weight:600}
+
+  /* ---------- 网格 ---------- */
+  .gridwrap{width:604px;max-width:100%;margin:0 auto;padding:18px 12px 12px;
+    background:var(--panel);border:1px solid var(--line);border-radius:24px 24px 26px 26px;
+    box-shadow:0 24px 60px -20px rgba(0,0,0,.8);}
+  .grid{display:grid;grid-template-columns:repeat(7,76px);grid-auto-rows:76px;gap:8px;justify-content:center}
+  .cell{
+    border-radius:20px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.07);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+    font-size:9px;color:var(--sub);text-align:center;padding:4px;
+  }
+  .cell svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+  .cell.new{background:rgba(99,230,190,.1);border-color:rgba(99,230,190,.3);color:#bff5e5}
+  .cell.new2{background:rgba(255,126,182,.1);border-color:rgba(255,126,182,.3);color:#ffc7dd}
+  .cell.new3{background:rgba(255,214,10,.1);border-color:rgba(255,214,10,.3);color:#ffe98a}
+  .cell.new4{background:rgba(255,159,10,.11);border-color:rgba(255,159,10,.32);color:#ffd9a0}
+  .cell.empty{background:transparent;border:1px dashed rgba(255,255,255,.1);color:rgba(255,255,255,.18)}
+  .cell span{font-size:8.5px;line-height:1.2;opacity:.9}
+
+  /* ---------- 说明 ---------- */
+  .notes{margin:22px 0 0;padding:0;list-style:none;display:grid;gap:7px}
+  .notes li{font-size:12px;color:var(--sub);padding-left:14px;position:relative;line-height:1.6}
+  .notes li::before{content:"";position:absolute;left:0;top:8px;width:5px;height:5px;border-radius:50%;background:rgba(255,255,255,.22)}
+  .notes b{color:rgba(255,255,255,.85);font-weight:600}
+  .notes code{font-family:var(--mono);font-size:11px;color:#9fd8ff;background:rgba(10,132,255,.12);padding:1px 4px;border-radius:4px}
+  .warn{margin-top:14px;padding:10px 12px;border-radius:10px;font-size:11.5px;line-height:1.65;
+    background:rgba(255,159,10,.1);border:1px solid rgba(255,159,10,.26);color:#ffd9a0}
+</style>
+</head>
+<body>
+
+<div class="hdr">
+  <h1>MacTools · 四个新工具设计原型</h1>
+  <p>两种形态：<code>.page</code> 浮层（820 / 卡片 788×430）、<code>.window</code> 独立窗口（760×580）、<code>.action</code> 全屏覆盖层。最后一个是网格默认落位。</p>
+  <nav class="views" id="views">
+    <button data-view="codec" class="on">编解码</button>
+    <button data-view="crypto">加解密</button>
+    <button data-view="image">图片工具（窗口）</button>
+    <button data-view="pick">取色（全屏）</button>
+    <button data-view="grid">网格落位</button>
+  </nav>
+</div>
+
+<main>
+
+<!-- ======================= 编解码 ======================= -->
+<section class="view on" data-view="codec">
+  <div class="panel">
+    <div class="shoulder">
+      <span class="tile" style="--tint:#63E6BE">
+        <svg viewBox="0 0 16 16"><path d="M2.5 5.5h10l-2.6-2.6M13.5 10.5h-10l2.6 2.6"/></svg>
+      </span>
+      <span class="name">编解码</span>
+      <span class="sub">URL · Base64 · Unicode · JWT</span>
+      <span class="spacer"></span>
+      <span class="kbd">⎋</span><span class="ghost">关闭</span>
+    </div>
+    <div class="card">
+      <div class="tabs" data-tabs="codec">
+        <button class="on" data-tab="url">URL <span class="k">⌘1</span></button>
+        <button data-tab="b64">Base64 <span class="k">⌘2</span></button>
+        <button data-tab="uni">Unicode <span class="k">⌘3</span></button>
+        <button data-tab="jwt">JWT <span class="k">⌘4</span></button>
+        <div class="right">
+          <div class="seg" data-mode>
+            <button class="on">编码</button><button>解码</button>
+          </div>
+          <button class="btn ghost" title="反转">⇄</button>
+        </div>
+      </div>
+      <div class="rule"></div>
+
+      <!-- URL -->
+      <div class="pane on" data-pane="url">
+        <div class="cols">
+          <div class="col">
+            <div class="block-h">输入 <span class="meta">32 字符 · 60 字节</span></div>
+            <div class="editor" data-in>https://a.com/搜索?q=中文 关键词&amp;lang=zh</div>
+          </div>
+          <div class="col">
+            <div class="block-h">输出 <span class="meta">68 字符</span>
+              <button class="btn" data-copy>复制</button>
+            </div>
+            <div class="editor out" data-out>https%3A%2F%2Fa.com%2F%E6%90%9C%E7%B4%A2%3Fq%3D%E4%B8%AD%E6%96%87%20%E5%85%B3%E9%94%AE%E8%AF%8D%26lang%3Dzh</div>
+          </div>
+        </div>
+        <div class="opts">
+          <span>编码方式</span>
+          <div class="seg"><button class="on">组件</button><button>整串</button></div>
+          <span class="toggle on"><i></i>空格 → %20</span>
+          <span class="toggle"><i></i>解码时 ＋ 当空格</span>
+          <span class="chip">https://example.com/a b</span>
+          <span class="chip">中文测试</span>
+        </div>
+        <div class="foot"><span class="st ok">已转换</span><span class="dot">·</span><span>⌘R 反转 · ⌘⇧C 复制结果 · ⌘1–4 切换</span></div>
+      </div>
+
+      <!-- Base64 -->
+      <div class="pane" data-pane="b64">
+        <div class="cols">
+          <div class="col">
+            <div class="block-h">输入 <span class="meta">12 字符</span></div>
+            <div class="editor">MacTools 编码工具</div>
+          </div>
+          <div class="col">
+            <div class="block-h">输出 <span class="meta">32 字符</span>
+              <button class="btn" data-copy>复制</button>
+            </div>
+            <div class="editor out">TWFjVG9vbHMg57yW56CB5bel5YW3</div>
+          </div>
+        </div>
+        <div class="opts">
+          <span>字母表</span>
+          <div class="seg"><button class="on">标准</button><button>URL-safe</button></div>
+          <span class="toggle"><i></i>每 76 字符换行（MIME）</span>
+          <span class="toggle on"><i></i>解码容错（忽略换行 / 缺失 =）</span>
+        </div>
+        <div class="foot"><span class="st ok">已转换</span><span class="dot">·</span><span>UTF-8 编码 · 输出不含 data URI 前缀</span></div>
+      </div>
+
+      <!-- Unicode -->
+      <div class="pane" data-pane="uni">
+        <div class="cols">
+          <div class="col">
+            <div class="block-h">输入 <span class="meta">中文 + emoji</span></div>
+            <div class="editor">中文测试 🚀</div>
+          </div>
+          <div class="col">
+            <div class="block-h">输出
+              <button class="btn" data-copy>复制</button>
+            </div>
+            <div class="editor out">\u4e2d\u6587\u6d4b\u8bd5 \ud83d\ude80</div>
+          </div>
+        </div>
+        <div class="opts">
+          <span>转义形式</span>
+          <div class="seg"><button class="on">\uXXXX</button><button>\u{XXXXX}</button><button>HTML 实体</button></div>
+          <span class="toggle on"><i></i>仅转非 ASCII</span>
+          <span class="toggle">大写 <b style="font-family:var(--mono)">\u4E2D</b></span>
+          <span class="toggle on"><i></i>emoji 用代理对</span>
+        </div>
+        <div class="foot"><span class="st ok">已转换</span><span class="dot">·</span><span>与 JS <code style="font-family:var(--mono)">JSON.stringify</code> 输出一致</span></div>
+      </div>
+
+      <!-- JWT -->
+      <div class="pane" data-pane="jwt">
+        <div class="block-h">Token <span class="meta">3 段 · 1.2 KB · 已剥离 Bearer</span>
+          <button class="btn ghost" style="margin-left:auto">粘贴</button>
+        </div>
+        <div class="editor" style="flex:0 0 auto;height:58px;font-size:10.5px;line-height:1.45"><span class="hl">eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9</span>.<span style="color:#FFD60A">eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ</span>.<span class="dim">SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c</span></div>
+        <div class="cols">
+          <div class="col">
+            <div class="block-h">Header <span class="meta">2 字段</span>
+              <button class="btn ghost" data-copy>复制</button>
+            </div>
+            <div class="editor out" style="flex:1;font-size:11.5px;line-height:1.6">{
+  "alg": "HS256",
+  "typ": "JWT"
+}</div>
+          </div>
+          <div class="col">
+            <div class="block-h">Payload <span class="meta">3 字段</span>
+              <button class="btn ghost" data-copy>复制</button>
+            </div>
+            <div class="editor out" style="flex:1;font-size:11.5px;line-height:1.6">{
+  "sub": "1234567890",
+  "name": "John Doe",
+  "iat": 1516239022
+}</div>
+          </div>
+        </div>
+        <div class="opts" style="gap:8px">
+          <span>alg HS256</span><span class="dot">·</span>
+          <span>iat 2018-01-18 09:30</span><span class="dot">·</span>
+          <span>无 exp 声明</span><span class="dot">·</span>
+          <span style="color:#FFB86B">只解码 · 未验签</span>
+        </div>
+        <div class="foot"><span class="st">Base64URL 无填充 · signature 段原样保留不做处理</span></div>
+      </div>
+    </div>
+  </div>
+  <ul class="notes">
+    <li><b>实时转换</b>，没有"执行"按钮：本地运算微秒级，边打边看比按回车更快。出错在原位标红（"第 12 个字符 <code>%ZZ</code> 不是合法转义"）。</li>
+    <li><b>不自动猜方向</b>：<code>abc</code> 既是合法 Base64 也是合法文本，猜错比不猜更烦。方向是显式的两态，⌘R 反转。</li>
+    <li>标签页切换<code>不丢</code>各自内容：URL / Base64 / Unicode / JWT 四份输入各存各的，来回切还在。</li>
+    <li><b>JWT 只解码、不验签</b>：页脚必须写明这句话 —— 否则用户会把"能解开"当成"token 有效"。<code>exp</code> 存在时给剩余时间、过期标红；段数不是 3 直接原位报错。</li>
+  </ul>
+</section>
+
+<!-- ======================= 加解密 ======================= -->
+<section class="view" data-view="crypto">
+  <div class="panel">
+    <div class="shoulder">
+      <span class="tile" style="--tint:#FF7EB6">
+        <svg viewBox="0 0 16 16"><path d="M8 1.6l5.2 2v4.6c0 3.1-2.2 5.4-5.2 6.2-3-.8-5.2-3.1-5.2-6.2V3.6L8 1.6z"/><circle cx="8" cy="7.4" r="1.3"/><path d="M8 8.7v2"/></svg>
+      </span>
+      <span class="name">加解密</span>
+      <span class="sub">摘要 · AES · RSA</span>
+      <span class="spacer"></span>
+      <span class="kbd">⎋</span><span class="ghost">关闭</span>
+    </div>
+    <div class="card">
+      <div class="tabs" data-tabs="crypto">
+        <button class="on" data-tab="hash">摘要 <span class="k">⌘1</span></button>
+        <button data-tab="aes">AES <span class="k">⌘2</span></button>
+        <button data-tab="rsa">RSA <span class="k">⌘3</span></button>
+      </div>
+      <div class="rule"></div>
+
+      <!-- 摘要 -->
+      <div class="pane on" data-pane="hash">
+        <div class="block-h">原文 <span class="meta">5 字符</span></div>
+        <div class="editor" style="flex:0 0 auto;height:56px">hello</div>
+        <div style="display:flex;flex-direction:column;gap:4px;flex:1;min-height:0">
+          <div class="hashrow"><span class="k">MD5</span><span class="v">5d41402abc4b2a76b9719d911017c592</span><span class="len">32</span><button class="btn ghost" data-copy title="复制"><svg viewBox="0 0 12 12" style="width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:1.4"><rect x="1.2" y="1.2" width="6.4" height="6.4" rx="1.4"/><path d="M4.4 10.4h5a1.4 1.4 0 001.4-1.4v-5"/></svg></button></div>
+          <div class="hashrow"><span class="k">SHA-1</span><span class="v">aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d</span><span class="len">40</span><button class="btn ghost" data-copy><svg viewBox="0 0 12 12" style="width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:1.4"><rect x="1.2" y="1.2" width="6.4" height="6.4" rx="1.4"/><path d="M4.4 10.4h5a1.4 1.4 0 001.4-1.4v-5"/></svg></button></div>
+          <div class="hashrow"><span class="k">SHA-256</span><span class="v">2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824</span><span class="len">64</span><button class="btn ghost" data-copy><svg viewBox="0 0 12 12" style="width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:1.4"><rect x="1.2" y="1.2" width="6.4" height="6.4" rx="1.4"/><path d="M4.4 10.4h5a1.4 1.4 0 001.4-1.4v-5"/></svg></button></div>
+          <div class="hashrow"><span class="k">SHA-512</span><span class="v">9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca7…</span><span class="len">128</span><button class="btn ghost" data-copy><svg viewBox="0 0 12 12" style="width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:1.4"><rect x="1.2" y="1.2" width="6.4" height="6.4" rx="1.4"/><path d="M4.4 10.4h5a1.4 1.4 0 001.4-1.4v-5"/></svg></button></div>
+        </div>
+        <div class="opts">
+          <span class="toggle"><i></i>大写</span>
+          <span class="meta">四种一次算完，不做模式切换</span>
+        </div>
+        <div class="foot"><span class="st">摘要 · 16/20/32/64 字节 · 本地计算</span></div>
+      </div>
+
+      <!-- AES -->
+      <div class="pane" data-pane="aes">
+        <div class="opts" style="gap:14px">
+          <span style="display:flex;gap:6px;align-items:center">模式
+            <div class="seg"><button class="on">CBC</button><button>GCM</button><button style="opacity:.55">ECB</button></div>
+          </span>
+          <span style="display:flex;gap:6px;align-items:center">填充
+            <div class="seg"><button class="on">PKCS7</button><button>无</button></div>
+          </span>
+          <span style="display:flex;gap:6px;align-items:center">方向
+            <div class="seg"><button class="on">加密</button><button>解密</button></div>
+          </span>
+          <span style="margin-left:auto">输出
+            <div class="seg" style="display:inline-flex"><button class="on">Base64</button><button>Hex</button></div>
+          </span>
+        </div>
+        <div class="cols">
+          <div class="col" style="gap:7px">
+            <div class="block-h">明文 <span class="meta">UTF-8 · 32 字节</span></div>
+            <div class="editor" style="flex:1;min-height:84px">MacTools 需要一段足够长的明文</div>
+            <div class="field"><span class="lbl">密钥</span><span class="val">••••••••••••••••</span><span class="meta">AES-128</span><button class="btn ghost" title="显示密钥">显示</button></div>
+            <div class="field"><span class="lbl">IV</span><span class="val" style="font-family:var(--mono)">9f3a1c…7d02</span><button class="btn ghost" title="随机">⟳</button></div>
+            <div class="opts" style="font-size:10px">密钥 / IV 编码：<span style="color:var(--sub)">文本 · hex · base64</span></div>
+          </div>
+          <div class="col">
+            <div class="block-h">密文 <span class="meta">44 字符</span>
+              <button class="btn" data-copy>复制</button>
+            </div>
+            <div class="editor out" style="flex:1">Y7c2n1Qa9v0T3lRk5mZ8pXhJ4sWq2bN6dFgA1eCtUo=</div>
+            <div class="opts" style="font-size:10px">iOS 互通请用 GCM（nonce 12 字节），CBC 无认证</div>
+          </div>
+        </div>
+        <div class="foot"><span class="st ok">已加密</span><span class="dot">·</span><span>⇧↩ 换行 · 密钥只在内存 · 关闭即清空</span></div>
+      </div>
+
+      <!-- RSA -->
+      <div class="pane" data-pane="rsa">
+        <div class="opts" style="gap:14px">
+          <span style="display:flex;gap:6px;align-items:center">子模式
+            <div class="seg"><button class="on">加密</button><button>解密</button><button>生成密钥</button></div>
+          </span>
+          <span style="display:flex;gap:6px;align-items:center">Padding
+            <div class="seg"><button class="on">PKCS#1 v1.5</button><button>OAEP-SHA256</button></div>
+          </span>
+        </div>
+        <div class="cols">
+          <div class="col">
+            <div class="block-h">公钥 <span class="meta">PKCS#1 / SPKI 均可</span>
+              <button class="btn ghost">粘贴</button>
+            </div>
+            <div class="editor" style="flex:1;font-size:10.5px;line-height:1.5">-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A
+MIIBCgKCAQEAw7c2n1Qa9v0T3lRk5mZ8pXhJ
+…（2048 位）
+-----END PUBLIC KEY-----</div>
+          </div>
+          <div class="col">
+            <div class="block-h">明文 <span class="meta">上限 245 字节</span></div>
+            <div class="editor" style="flex:0 0 76px">MacTools</div>
+            <div class="block-h">密文 <span class="meta">344 字符</span>
+              <button class="btn" data-copy>复制</button>
+            </div>
+            <div class="editor out" style="flex:1">k3Jd9sQ…（Base64，单块）</div>
+          </div>
+        </div>
+        <div class="foot"><span class="st">2048 位 · PKCS#1 v1.5 · 单块最多 245 字节</span><span class="dot">·</span><span>超过上限明确报错，不静默截断</span></div>
+      </div>
+    </div>
+  </div>
+  <ul class="notes">
+    <li><b>摘要不做模式切换</b>：MD5 / SHA-1 / SHA-256 / SHA-512 四行同屏一次算完，各自带复制 —— 这是这类工具的最优解，省掉三次点击。</li>
+    <li><b>AES 的密钥不落盘</b>，也不提供"密码 → 密钥"的隐式派生（会让人误以为安全）。IV 必须显式给，另配一个随机生成按钮。</li>
+    <li><b>RSA 用 PKCS#1 v1.5 + OAEP 双 padding</b>：前者对齐后端 <code>RSA/ECB/PKCS1Padding</code>，后者是现在该用的。<code>SecKey</code> 两种都支持，PEM 解析复用已有 <code>_CryptoExtras</code>。</li>
+    <li>整个模块只有 <b>RSA 生成 4096 位</b>需要异步（1–3 秒），其余都是瞬时；Bcrypt 已移出范围。</li>
+  </ul>
+</section>
+
+<!-- ======================= 图片工具 ======================= -->
+<section class="view" data-view="image">
+  <div class="win">
+    <div class="titlebar">
+      <div class="lights"><i></i><i></i><i></i></div>
+      <span class="title">图片工具<em>MacTools.ImageToolsWindow · 760×580</em></span>
+      <span class="spacer"></span>
+      <span class="kbd">⌘W</span>
+    </div>
+    <div class="body">
+      <div class="tabs" data-tabs="image">
+        <button class="on" data-tab="conv">格式转换 <span class="k">⌘1</span></button>
+        <button data-tab="i64">Base64 还原 <span class="k">⌘2</span></button>
+        <span class="right"><span class="meta">拖入图片即可加载</span></span>
+      </div>
+      <div class="rule"></div>
+
+      <!-- 格式转换 -->
+      <div class="pane on" data-pane="conv">
+        <div class="cols" style="gap:16px;flex:1;min-height:0">
+          <div class="col" style="flex:1.3">
+            <div class="block-h">预览 <span class="meta">photo.heic</span>
+              <button class="btn ghost" style="margin-left:auto">换一张</button>
+            </div>
+            <div class="thumb"><span class="tag">3024×4032 · 2.4 MB</span></div>
+          </div>
+          <div class="col" style="flex:0 0 302px;gap:13px">
+            <div>
+              <div class="block-h" style="margin-bottom:6px">目标格式</div>
+              <div class="seg" style="width:100%"><button style="flex:1">PNG</button><button class="on" style="flex:1">JPEG</button></div>
+            </div>
+            <div>
+              <div class="block-h" style="margin-bottom:6px">质量 <span class="meta" style="margin-left:auto;color:var(--sub)">82</span></div>
+              <div class="bar" style="width:100%"><i></i></div>
+            </div>
+            <div>
+              <div class="block-h" style="margin-bottom:6px">透明背景 <span class="meta">PNG→JPEG 时铺底</span></div>
+              <div class="seg" style="width:100%"><button style="flex:1">白</button><button class="on" style="flex:1">黑</button><button style="flex:1">保持</button></div>
+            </div>
+            <div class="convmeta">
+              <div class="r"><span class="k">源</span><span class="n">photo.heic</span><span class="s">2.4 MB</span></div>
+              <div class="r"><span class="k">→</span><span class="n">photo.jpg</span><span class="s">480 KB</span><span class="hl">−80%</span></div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:auto;align-items:center">
+              <button class="btn primary">保存到…</button>
+              <button class="btn">复制图片</button>
+            </div>
+            <span class="meta">上次目录：~/Pictures</span>
+          </div>
+        </div>
+        <div class="foot"><span class="st">PNG ⇄ JPEG</span><span class="dot">·</span><span>WebP / HEIC 可读入并转为这两种，v1 不导出 WebP</span></div>
+      </div>
+
+      <!-- Base64 还原 -->
+      <div class="pane" data-pane="i64">
+        <div class="cols" style="gap:16px;flex:1;min-height:0">
+          <div class="col">
+            <div class="block-h">Base64 <span class="meta">268 KB / 上限 1 MB</span>
+              <button class="btn ghost" style="margin-left:auto">粘贴</button>
+              <button class="btn ghost">清空</button>
+            </div>
+            <div class="editor" style="flex:1;font-size:10.5px;line-height:1.55">iVBORw0KGgoAAAANSUhEUgAABaAAAAOECAYAAABK
+2f7Y+0lJ5mQbW8zt3vN1yKdRcP4xHhG9sVqL0eT7uM2bA5cF6dE8gI1jNpS3r
+<span class="dim">…共 274,432 字符，中间部分已省略</span></div>
+            <div class="opts" style="font-size:10.5px">自动剥离 <span class="chip">data: 前缀</span> <span class="chip">换行 / 空白</span></div>
+          </div>
+          <div class="col" style="flex:0 0 302px">
+            <div class="block-h">预览 <span class="meta">1440×900 · PNG · 201 KB</span>
+              <button class="btn ghost" style="margin-left:auto">复制图片</button>
+            </div>
+            <div class="thumb"><span class="tag">已还原</span></div>
+            <div style="display:flex;gap:8px">
+              <button class="btn primary" style="flex:1">存为 PNG</button>
+              <button class="btn" style="flex:1">存为 JPEG</button>
+            </div>
+
+          </div>
+        </div>
+        <div class="foot"><span class="st ok">已还原</span><span class="dot">·</span><span>超过 1 MB 直接拒绝并报出实际大小，不截断</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 空态 -->
+  <div style="display:flex;gap:20px;align-items:flex-start;margin-top:22px;flex-wrap:wrap">
+    <div class="empty-win">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <span class="title">图片工具</span>
+      </div>
+      <div class="body">
+        <div class="drop big">
+          <svg viewBox="0 0 24 24"><path d="M12 16V4M7.5 8.5L12 4l4.5 4.5"/><path d="M3.5 15v3.5A1.5 1.5 0 005 20h14a1.5 1.5 0 001.5-1.5V15"/></svg>
+          <b>拖入图片，或点击选择</b>
+          <small>PNG · JPEG · GIF · HEIC · WebP 均可读入</small>
+        </div>
+      </div>
+    </div>
+    <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:8px">
+      <div style="font-size:11.5px;color:var(--sub)"><b style="color:var(--text)">首次打开是空态</b>，不自动弹系统面板 ——</div>
+      <div style="font-size:11px;color:var(--ter);line-height:1.7">自动弹面板会挡住拖拽，而拖拽正是把图片工具改成窗口的理由。点击虚线框才起 <code style="font-family:var(--mono);color:#9fd8ff">NSOpenPanel</code>。<br>拖入非图片文件时虚线框变红并内联提示，不弹 alert。</div>
+      <div class="drop hot" style="height:44px;flex-direction:row;gap:8px;font-size:11px">
+        <svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M12 16V4M7.5 8.5L12 4l4.5 4.5"/><path d="M3.5 15v3.5A1.5 1.5 0 005 20h14a1.5 1.5 0 001.5-1.5V15"/></svg>
+        <b style="color:#a9d4ff;font-weight:500">拖到这里松开</b><span class="meta">isTargeted 态</span>
+      </div>
+    </div>
+  </div>
+
+  <ul class="notes">
+    <li><b>为什么是窗口而不是浮层</b>：拖拽在浮层模型下做不了 —— 按下鼠标那一刻 Finder 就抢走 key，<code>didResignKey</code> 后 160 ms 浮层已收，拖到一半目标没了。窗口型没有这个问题。</li>
+    <li><b>拖拽是窗口级的</b>，与当前在哪一页无关：拖进图片自动切到「格式转换」并加载。</li>
+    <li><b>关窗即销毁</b>：<code>contentView = nil</code> 放到下一轮 runloop，<code>ActivationPolicy</code> 还策略（同 <code>SSHWindowController</code> 第 117–138 行）。</li>
+    <li><b>Base64 只做还原</b>：不做"图片 → Base64"。1 MB 上限按输入文本算，先量后解，超限直接拒绝。</li>
+  </ul>
+</section>
+
+<!-- ======================= 取色 ======================= -->
+<section class="view" data-view="pick">
+  <div class="screen">
+    <div class="wall">
+      <div class="fake" style="left:6%;top:12%;width:22%;height:26%"></div>
+      <div class="fake" style="left:70%;top:16%;width:24%;height:32%"></div>
+      <div class="fake" style="left:12%;top:62%;width:30%;height:24%"></div>
+      <div class="fake" style="left:58%;top:66%;width:30%;height:20%"></div>
+    </div>
+
+    <div class="pick-hint">
+      移动取色 · <b>单击复制 rgb(…)</b> · <span class="k2">⇧</span>复制 HEX · <span class="k2">⎋</span>取消
+    </div>
+
+    <div class="cursor">
+      <div class="magnifier">
+        <span class="cross"></span><span class="dot"></span>
+      </div>
+      <div class="cv">
+        <b>rgb(255, 138, 92)</b>
+        <span>#FF8A5C · x 1240  y 486</span>
+      </div>
+    </div>
+  </div>
+
+  <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+    <div class="toast"><span class="sw"></span>已复制 <b style="font-family:var(--mono);font-weight:600">rgb(255, 138, 92)</b><span class="ok">✓</span></div>
+    <span class="meta">复制后 1.4s 淡出 · 不抢焦点 · 不吃鼠标</span>
+  </div>
+
+  <ul class="notes">
+    <li><b>与截图同一条链路</b>：<code>router.open(</code>…<code>)</code> → <code>.action</code> → 收网格 → ScreenCaptureKit 抓屏 → 每屏一个 <code>SelectionWindow</code>。同一套屏幕录制权限，不额外申请。</li>
+    <li><b>不压暗</b>：截图那层 35% 黑是为了突出选区，取色必须 <code>dim = 0</code> —— 看到的颜色和取到的颜色不一致是这类工具最不能犯的错。</li>
+    <li><b>像素必须做色彩管理</b>：Retina 是 Display P3，直接读原始字节拿 P3 分量当 sRGB 复制会偏（纯红变成 234,51,35）。抓屏后先重绘到 sRGB 8bpc 缓冲（3024×1964 实测 22.6 ms，一次性），之后再读。</li>
+    <li><b>loupe 画原图、色值读 sRGB</b>：屏幕是 P3，放大镜里直接画 P3 原图才和肉眼一致；复制用的色值走 sRGB。两条路各管一头。</li>
+    <li><b>无权限不拦路</b>：降级 <code>NSColorSampler</code>（系统吸管，不需要屏幕录制），只是没有实时 loupe 和色值预览。</li>
+  </ul>
+  <div class="warn">⚠️ <b>坐标要翻转一次。</b>视图左下原点（y 向上），像素缓冲顶行优先（y 向下）：<code>py = Int((bounds.height - point.y) * scale)</code>。漏掉这一步取到的颜色会上下颠倒 —— 而且在小图上看起来"差不多"，很难发现。</div>
+</section>
+
+<!-- ======================= 网格 ======================= -->
+<section class="view" data-view="grid">
+  <div class="gridwrap">
+    <div class="grid">
+      <!-- row 0 -->
+      <div class="cell"><svg viewBox="0 0 16 16"><rect x="3" y="2" width="10" height="12" rx="1.6"/><path d="M5.6 5.4h4.8M5.6 8h4.8M5.6 10.6h3"/></svg><span>剪贴板</span></div>
+      <div class="cell"><svg viewBox="0 0 16 16"><path d="M8 2.2v3M5.4 3.4h5.2"/><rect x="2" y="5.4" width="12" height="8.4" rx="1.6" stroke-dasharray="2 1.6"/></svg><span>截图</span></div>
+      <div class="cell"><svg viewBox="0 0 16 16"><path d="M2.6 4.4h6.2a2.6 2.6 0 010 5.2H5.2M5.2 9.6l1.8 1.8-1.8 1.8"/><path d="M13.4 6.2v5.6"/></svg><span>翻译</span></div>
+      <div class="cell"><svg viewBox="0 0 16 16"><rect x="2.4" y="2.4" width="11.2" height="11.2" rx="2"/><path d="M5.6 6.4h4.8M5.6 9.6h4.8"/></svg><span>计算器</span></div>
+      <div class="cell"><svg viewBox="0 0 16 16"><path d="M6 4.2c-.6-.6-1.4-1-2.2-1C2.2 3.2 1.4 4.6 1.4 8s.8 4.8 2.4 4.8c.8 0 1.6-.4 2.2-1M10 4.2c.6-.6 1.4-1 2.2-1 1.6 0 2.4 1.4 2.4 4.8s-.8 4.8-2.4 4.8c-.8 0-1.6-.4-2.2-1"/></svg><span>JSON</span></div>
+      <div class="cell" style="grid-column:6/span 2;grid-row:1/span 2;border-radius:22px"><svg viewBox="0 0 24 24" style="width:26px;height:26px"><rect x="3" y="5" width="18" height="15" rx="2.5"/><path d="M3 9h18M7.5 5V2.6M16.5 5V2.6"/><circle cx="8" cy="13" r="1"/><circle cx="12" cy="13" r="1"/></svg><span>日历</span></div>
+
+      <!-- row 1 -->
+      <div class="cell" style="grid-column:1/span 3;grid-row:2/span 2;border-radius:22px"><svg viewBox="0 0 24 24" style="width:26px;height:26px"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg><span>快捷应用</span></div>
+      <div class="cell" style="grid-column:4/span 2;grid-row:2/span 2;border-radius:22px"><svg viewBox="0 0 24 24" style="width:26px;height:26px"><path d="M4 17a8 8 0 1112.6 3.4"/><path d="M12 17l3.4-4.6"/></svg><span>系统监控</span></div>
+
+      <!-- row 2 -->
+      <div class="cell" style="grid-column:6/span 2;grid-row:3;border-radius:22px"><svg viewBox="0 0 24 24" style="width:22px;height:22px"><circle cx="9" cy="10" r="3.4"/><path d="M3.2 19c.6-3.2 3-5 5.8-5s5.2 1.8 5.8 5"/><path d="M17.4 9.4a2.6 2.6 0 010 5.2"/></svg><span>天气 22°</span></div>
+
+      <!-- row 3 -->
+      <div class="cell" style="grid-column:1/span 3;grid-row:4;border-radius:22px"><svg viewBox="0 0 24 24" style="width:22px;height:22px"><rect x="2.6" y="4" width="18.8" height="16" rx="2.4"/><path d="M6.4 9l2.6 2.4-2.6 2.4M11.6 15h4"/></svg><span>SSH</span></div>
+      <div class="cell new" style="grid-column:4;grid-row:4"><svg viewBox="0 0 16 16"><path d="M2.5 5.5h10l-2.6-2.6M13.5 10.5h-10l2.6 2.6"/></svg><span>编解码</span></div>
+      <div class="cell new2" style="grid-column:5;grid-row:4"><svg viewBox="0 0 16 16"><path d="M8 1.6l5.2 2v4.6c0 3.1-2.2 5.4-5.2 6.2-3-.8-5.2-3.1-5.2-6.2V3.6L8 1.6z"/><circle cx="8" cy="7.4" r="1.3"/><path d="M8 8.7v2"/></svg><span>加解密</span></div>
+      <div class="cell new3" style="grid-column:6;grid-row:4"><svg viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2.2"/><circle cx="5.6" cy="6.2" r="1.2"/><path d="M2.4 11.6l3.4-3.2 2.6 2.4 2.6-3 3 3.8"/></svg><span>图片工具</span></div>
+      <div class="cell new4" style="grid-column:7;grid-row:4"><svg viewBox="0 0 16 16"><path d="M13.2 2.8a1.6 1.6 0 012.3 2.3l-1.6 1.6-2.3-2.3 1.6-1.6z" transform="translate(-1.6 -.6)"/><path d="M11 5L4.4 11.6a1 1 0 00-.3.7V14h1.7a1 1 0 00.7-.3L13.2 7" transform="translate(-1.6 -.6)"/></svg><span>取色</span></div>
+    </div>
+    <div style="text-align:center;font-size:10.5px;color:var(--ter);padding:10px 0 4px">7 列 × 4 行 · 28 格（满）· 窗口高度仍是 392pt</div>
+  </div>
+  <ul class="notes">
+    <li>四个新图标正好填进 <b>第 4 行 SSH 右侧原有的 4 个空格</b>，现有 5 个工具与 4 个组件的落位<b>一格都不动</b>，第 4 行因此排满。</li>
+    <li>如果直接按"1×1 先铺"的旧算法加这 4 个单格，9 个 1×1 会把组件整体推下去，默认布局变成 <b>5 行 6 个洞</b>。所以给 <code>ModuleID</code> 加 <code>prefersLeadingRow</code>：老的 5 个 true、新的 4 个 false，组件放完再把它们补进剩下的空位。</li>
+    <li>老用户不受影响：<code>ensureAllModules</code> 本来就把新模块塞进第一个空格，落位恰好就是这四个位置。<b>不要 bump <code>islandLayoutVersion</code></b> —— 那会走 <code>makeDefault(order:)</code> 全量重排，把用户手动排过的布局清掉。</li>
+  </ul>
+</section>
+
+</main>
+
+<script>
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+  function showView(name){
+    $$('#views button').forEach(x => x.classList.toggle('on', x.dataset.view === name));
+    $$('.view').forEach(v => v.classList.toggle('on', v.dataset.view === name));
+  }
+  $$('#views button').forEach(b => b.onclick = () => showView(b.dataset.view));
+
+  $$('[data-tabs]').forEach(tabs => {
+    const card = tabs.closest('.card') || tabs.closest('.body');
+    $$('button[data-tab]', tabs).forEach(b => b.onclick = () => {
+      $$('button[data-tab]', tabs).forEach(x => x.classList.toggle('on', x === b));
+      $$('.pane', card).forEach(p => p.classList.toggle('on', p.dataset.pane === b.dataset.tab));
+    });
+  });
+
+  $$('.seg').forEach(seg => {
+    if (seg.hasAttribute('data-mode')) return;
+    $$('button', seg).forEach(b => b.onclick = () => $$('button', seg).forEach(x => x.classList.toggle('on', x === b)));
+  });
+
+  // 编码 / 解码 双向演示
+  $$('[data-mode]').forEach(seg => {
+    // 这个切换器在标签栏里，不在 pane 内 —— 所以不能 closest('.pane')。
+    const card = seg.closest('.card');
+    const pane = card && $('.pane', card);
+    if (!pane) return;
+    const ins = $('[data-in]', pane), outs = $('[data-out]', pane);
+    if (!ins || !outs) return;
+    const encIn = ins.textContent, encOut = outs.textContent;
+    $$('button', seg).forEach((b, i) => b.onclick = () => {
+      $$('button', seg).forEach(x => x.classList.toggle('on', x === b));
+      ins.textContent = i === 0 ? encIn : encOut;
+      outs.textContent = i === 0 ? encOut : encIn;
+    });
+  });
+
+  $$('.toggle').forEach(t => t.onclick = () => t.classList.toggle('on'));
+
+  $$('[data-copy]').forEach(b => b.onclick = async () => {
+    const editor = $('.editor', b.closest('.block-h')?.parentElement || b.closest('.col') || document) || b.closest('.pane')?.querySelector('.editor');
+    const hash = b.closest('.hashrow')?.querySelector('.v');
+    const text = hash ? hash.textContent : (editor ? editor.textContent.trim() : '');
+    try { await navigator.clipboard.writeText(text); } catch (e) {}
+    const old = b.textContent;
+    b.textContent = '已复制';
+    setTimeout(() => b.textContent = old, 1100);
+  });
+
+  // 支持 #view:pane 直达某个标签页（截图与评审用）
+  if (location.hash) {
+    const [v, t] = location.hash.slice(1).split(':');
+    showView(v);
+    if (t) {
+      const tabs = document.querySelector(`[data-tabs="${v}"]`);
+      const btn = tabs && tabs.querySelector(`button[data-tab="${t}"]`);
+      if (btn) btn.click();
+    }
+  }
+</script>
+</body>
+</html>

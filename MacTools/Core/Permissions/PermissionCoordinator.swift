@@ -54,6 +54,8 @@ final class PermissionCoordinator {
 
     /// 当前二进制的签名形态。ad-hoc 签名的「指定要求」只有 CDHash，
     /// 每次重新构建都会变，系统因此会把新构建当成另一个 App，已授的权限随即失效。
+    /// 换成带证书的签名（哪怕是自己签的）后，指定要求变成
+    /// "identifier + certificate root"，与二进制内容无关，授权才能跨构建保留。
     var codeSignatureKind: CodeSignatureKind {
         guard let executable = Bundle.main.executableURL else { return .unknown }
         var code: SecStaticCode?
@@ -65,6 +67,11 @@ final class PermissionCoordinator {
         let flags = (info[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
         let adHocFlag: UInt32 = 0x2
         if flags & adHocFlag != 0 { return .adHoc }
+        // 自签名证书**没有 TeamIdentifier**，只看它会把"有稳定证书身份"误判成 unknown。
+        // 有证书链就是 identity —— 这才是判断"授权能不能跨构建保留"的依据。
+        if let certificates = info[kSecCodeInfoCertificates as String] as? [Any], !certificates.isEmpty {
+            return .identity
+        }
         if info[kSecCodeInfoTeamIdentifier as String] != nil { return .identity }
         return .unknown
     }

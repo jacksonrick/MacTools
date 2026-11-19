@@ -15,12 +15,18 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         configureButton()
     }
 
-    private func configureButton() {
+    /// 按**当前设置**画图标，让"图标长什么样"只有这一处决定。
+    private func applyIcon() {
         guard let button = statusItem.button else { return }
         let symbol = environment.settings.menuBarIconMode.symbolName
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "MacTools")
         image?.isTemplate = true
         button.image = image
+    }
+
+    private func configureButton() {
+        guard let button = statusItem.button else { return }
+        applyIcon()
         button.imagePosition = .imageOnly
         button.toolTip = "MacTools · 鼠标移到刘海展开"
         button.target = self
@@ -30,17 +36,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     func refreshIcon() {
         configureButton()
-    }
-
-    /// 轻量状态反馈：菜单栏图标闪烁一次。
-    func flashIcon() {
-        guard let button = statusItem.button else { return }
-        let original = button.image
-        button.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "超长已跳过")
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(600))
-            button.image = original
-        }
     }
 
     @objc
@@ -61,19 +56,23 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         openItem.target = self
         menu.addItem(openItem)
 
+        let sshItem = NSMenuItem(title: "打开 SSH", action: #selector(openSSH), keyEquivalent: "")
+        sshItem.target = self
+        menu.addItem(sshItem)
+
         menu.addItem(.separator())
 
         let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
-        let aboutItem = NSMenuItem(title: "关于 MacTools", action: #selector(openAbout), keyEquivalent: "")
+        let aboutItem = NSMenuItem(title: "关于", action: #selector(openAbout), keyEquivalent: "")
         aboutItem.target = self
         menu.addItem(aboutItem)
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "退出 MacTools", action: #selector(quit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -84,6 +83,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func openHUD() {
         environment.toggleIsland()
+    }
+
+    @objc private func openSSH() {
+        environment.openToolWindow(.ssh)
     }
 
     @objc private func openSettings() {

@@ -22,8 +22,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             build(page: page)
         }
         guard let window else { return }
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
+        // 策略与激活统一走 ActivationPolicy：设置窗口也要主菜单，
+        // 且从菜单栏触发时必须"补一拍"激活，否则窗口可能沉在别的 app 后面。
+        ActivationPolicy.shared.acquire(self)
+        ActivationPolicy.shared.present(window)
     }
 
     private func build(page: SettingsPage) {
@@ -49,6 +51,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        let closing = window
         window = nil
+        ActivationPolicy.shared.release(self, closing: closing)
     }
 }

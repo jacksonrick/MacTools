@@ -52,7 +52,8 @@ struct ToolPageView<Content: View>: View {
         // 高度不写死：`NSHostingView.fittingSize` 量出来多少就是多少（见 AppEnvironment）。
         // 计算器 / 翻译这类内容少的工具，旧版固定 540 会在底部留一大片空白。
         .frame(width: PanelPositioner.panelWidth, alignment: .top)
-        .notchShell()
+        // 四角全圆：功能页是浮在菜单栏下方的一张卡片，不是从刘海里长出来的那一层。
+        .notchShell(topCorners: .rounded)
         .animation(Motion.resolve(Motion.settingSwitch, reduceMotion: reduceMotion), value: router.statusMessage)
     }
 

@@ -554,8 +554,10 @@ final class SelectionOverlay {
     }
 
     #if DEBUG
-    /// 自检：压暗后的底图必须是不透明位图。
-    static func debugDimmedImage(_ shot: NSImage) -> NSImage { OverlayBackdropView.debugDimmed(shot) }
+    /// 自检：覆盖层底图必须是不透明位图，并且真的压暗了。
+    static func debugDimmedImage(_ shot: NSImage) -> NSImage {
+        FrozenBackdropView.debugRender(shot: shot, size: shot.size)
+    }
 
     var debugWindows: [NSWindow] { windows }
     var debugWindowCount: Int { windows.count }
@@ -834,7 +836,10 @@ private final class SelectionSizeBadge: NSView {
 
 /// 无边框面板：可以成为 key（接收 Esc / ⌘S / 文字输入），但不会成为 main，
 /// 也不会出现在窗口菜单里。
-private final class SelectionWindow: NSPanel {
+///
+/// `internal` 而不是 `private`：取色的覆盖层复用同一套窗口 —— 它需要的
+/// 正是「能成为 key、且不激活应用」这两个特性，重写一遍只会引入差异。
+final class SelectionWindow: NSPanel {
     init(screen: NSScreen) {
         super.init(
             contentRect: screen.frame,
@@ -861,20 +866,29 @@ private final class SelectionWindow: NSPanel {
 final class SelectionOverlayView: NSView {
     weak var overlay: SelectionOverlay?
     let shot: NSImage
+    /// 冻结画面 + 压暗。只画一次，选区变化全在 `backdrop` 里发生。
+    private let frozen: FrozenBackdropView
     private let backdrop: OverlayBackdropView
 
     var selectionRect: NSRect = .zero {
         didSet {
+            // 值没变就不重绘：`refresh()` 每帧会给所有屏都赋一次（非活动屏赋 .zero），
+            // 不判等的话每次拖拽都要把每块屏的选区再多画一遍。
+            guard selectionRect != oldValue else { return }
             backdrop.selectionRect = selectionRect
-            needsDisplay = true
         }
     }
 
     init(frame: NSRect, shot: NSImage) {
         self.shot = shot
-        self.backdrop = OverlayBackdropView(frame: NSRect(origin: .zero, size: frame.size), shot: shot)
+        let bounds = NSRect(origin: .zero, size: frame.size)
+        self.frozen = FrozenBackdropView(frame: bounds, shot: shot)
+        self.backdrop = OverlayBackdropView(frame: bounds, shot: shot)
         super.init(frame: frame)
         wantsLayer = true
+        // 层序：冻结底图 → 选区亮图 + 边框。
+        frozen.autoresizingMask = [.width, .height]
+        addSubview(frozen)
         backdrop.autoresizingMask = [.width, .height]
         addSubview(backdrop)
     }
@@ -924,27 +938,40 @@ final class SelectionOverlayView: NSView {
 
 // MARK: - 覆盖层底图
 
-/// 冻结整屏画面 + 压暗 + 选区内还原亮度 + 选区边框。
+/// 冻结整屏画面 + 压暗。
 ///
-/// 为什么必须是**子视图**、不能直接画在 `SelectionOverlayView` 身上：
+/// 为什么这一层必须是**子视图**、不能直接画在 `SelectionOverlayView` 身上：
 /// 覆盖层视图自己当绘制宿主时，AppKit 给它的 backing 会**吃掉半透明像素**——
 /// `alpha = 1` 的纯色画得出来，而任何 alpha < 1 的填充（35% 压暗层、
 /// 2× 位图按 1:1 缩放绘制）都静默丢失。屏幕上看到的就是「什么都没发生」，
 /// 但窗口明明已经在屏上、`draw` 也真的执行了（这几条实测过很多次）。
 /// 同样一段绘制放进子视图完全正常——标注画布、工具条、八个手柄都是子视图，
 /// 所以只有底图消失、标注反而正常，现象非常具有迷惑性。
-private final class OverlayBackdropView: NSView {
+///
+/// 早先的写法是"把压暗烧成第二张不透明位图，再在 `draw` 里整幅画出来"。
+/// 那样一来每屏要同时留两份全分辨率位图（原图 + 压暗图，6K 屏各 81MB，
+/// 实测截图峰值内存 796MB 有大半在这儿），而且每次拖选区都要把整幅
+/// 2× 位图重采样一遍。现在只有一份原图，压暗交给一层半透明黑填充 ——
+/// 子视图里的 alpha 是正常的，`TagView`、工具条一直这么画。
+final class FrozenBackdropView: NSView {
+
+    /// 截图用的压暗强度。旧实现是 multiply 一层 0.36 灰，实测观感与 0.35 黑几乎一致。
+    static let defaultDimAlpha: CGFloat = 0.35
+
+    /// 这一层实际的压暗强度。**取色必须传 0**：
+    /// 压暗会让"看到的颜色"和"取到的颜色"不一致，这是取色工具最不能犯的错。
+    private let dimAlpha: CGFloat
+
     private let shot: NSImage
-    /// 预先压暗好的整屏底图（**不透明**）。见 `dimmed(_:)` 的说明。
-    private let dimmed: NSImage
 
-    var selectionRect: NSRect = .zero {
-        didSet { needsDisplay = true }
-    }
+    #if DEBUG
+    /// 绘制次数（取色压力测试用，见 `ColorPickerOverlay.debugMeasure`）。
+    static var debugDrawCount = 0
+    #endif
 
-    init(frame: NSRect, shot: NSImage) {
+    init(frame: NSRect, shot: NSImage, dimAlpha: CGFloat = FrozenBackdropView.defaultDimAlpha) {
         self.shot = shot
-        self.dimmed = Self.dimmed(shot)
+        self.dimAlpha = dimAlpha
         super.init(frame: frame)
     }
 
@@ -956,17 +983,42 @@ private final class OverlayBackdropView: NSView {
     /// 只负责画：鼠标一律让出去，命中由覆盖层顶层视图统一处理。
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// 把冻结画面压暗成一张**不透明**位图。
+    /// 底图不透明、叠一层黑之后仍然不透明 —— 声明出来省掉一次合成。
+    override var isOpaque: Bool { true }
+
+    /// 这一层只在**建立时**画一次：内容就是截图那一刻的画面，不会再变。
+    /// 之后所有的选区变化都发生在上面那层 `OverlayBackdropView` 里，
+    /// 所以拖动选区不会触碰这里。
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        #if DEBUG
+        Self.debugDrawCount += 1
+        #endif
+
+        shot.draw(
+            in: bounds,
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1,
+            respectFlipped: true,
+            hints: [.interpolation: NSImageInterpolation.high]
+        )
+
+        NSColor.black.withAlphaComponent(dimAlpha).setFill()
+        dirtyRect.fill()
+    }
+
+    #if DEBUG
+    /// 自检用：累计绘制次数。
+    /// 取色层每移动一次鼠标都会重画自己那一小块，但整屏底图**一次都不该重画** ——
+    /// 底图一重画就说明脏区退化成整屏了，手感立刻变成"拖不动"。
+    /// （`debugDrawCount` 在上面的属性区，包在 `#if DEBUG` 里。）
+
+    /// 自检用：按"落到屏幕上的样子"渲染一张位图。
     ///
-    /// 不能按常规做法「先画底图、再叠一层 35% 黑」：这个覆盖层窗口上
-    /// **alpha < 1 的像素根本不会出现在屏幕上**（纯色 alpha=1 能画，
-    /// 35% 压暗层与按 1:1 缩放的 2× 位图都静默消失）。压暗放到离屏位图里
-    /// 用 multiply 做掉，落到屏幕上的就永远是不透明像素。
-    ///
-    /// 同一个坑还解释了「按了截图没反应」：窗口在屏上、`draw` 也真的执行，
-    /// 但底图整片是半透明的，屏幕上看就是桌面原样 —— 只有子视图（标注画布、
-    /// 工具条、手柄）看得见，于是现象变成「截图没出来，但标注能用」。
-    private static func dimmed(_ shot: NSImage) -> NSImage {
+    /// 走显式 `noneSkipLast` 上下文而不是 `lockFocus`：自检要断言的正是
+    /// "覆盖层上的像素不透明"，位图格式必须和窗口里一致。
+    static func debugRender(shot: NSImage, size: NSSize) -> NSImage {
         guard let cgImage = shot.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return shot }
         let width = cgImage.width
         let height = cgImage.height
@@ -983,40 +1035,46 @@ private final class OverlayBackdropView: NSView {
             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ) else { return shot }
 
-        let started = CFAbsoluteTimeGetCurrent()
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
         context.draw(cgImage, in: rect)
-        // multiply 一层 65% 灰 = 亮度压到 65%，结果仍然不透明。
-        // 0.36 的灰做 multiply：实测观感约等于「叠一层 35% 黑」。
-        context.setBlendMode(.multiply)
-        context.setFillColor(CGColor(red: 0.36, green: 0.36, blue: 0.36, alpha: 1))
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: Self.defaultDimAlpha))
         context.fill(rect)
 
         guard let output = context.makeImage() else { return shot }
-        Log.trace(String(format: "[overlay] 底图压暗 %.1fms", (CFAbsoluteTimeGetCurrent() - started) * 1000))
-        return NSImage(cgImage: output, size: shot.size)
+        return NSImage(cgImage: output, size: size)
+    }
+    #endif
+}
+
+/// 选区内的原亮度 + 选区边框。
+///
+/// 只画选区那一块 —— 整屏的冻结画面由下面的 `FrozenBackdropView` 铺好了。
+/// 拖动选区时每帧只贴一小块、描一圈，不再重画整屏。
+private final class OverlayBackdropView: NSView {
+    private let shot: NSImage
+
+    var selectionRect: NSRect = .zero {
+        didSet { needsDisplay = true }
     }
 
-    #if DEBUG
-    static func debugDimmed(_ shot: NSImage) -> NSImage { dimmed(shot) }
-    #endif
+    init(frame: NSRect, shot: NSImage) {
+        self.shot = shot
+        super.init(frame: frame)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) 未实现")
+    }
+
+    /// 只负责画：鼠标一律让出去，命中由覆盖层顶层视图统一处理。
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard bounds.width > 0, bounds.height > 0 else { return }
+        guard bounds.width > 0, bounds.height > 0,
+              selectionRect.width >= 1, selectionRect.height >= 1 else { return }
 
-        // 冻结的整屏画面（已经压暗）+ 避免选区确定后底下的内容还在动。
-        dimmed.draw(
-            in: bounds,
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1,
-            respectFlipped: true,
-            hints: [.interpolation: NSImageInterpolation.high]
-        )
-
-        guard selectionRect.width >= 1, selectionRect.height >= 1 else { return }
-
-        // 选区里按 1:1 贴回原亮度（原图本身不透明）。
+        // 选区里按 1:1 贴回原亮度（原图本身不透明，正好盖住下面的压暗层）。
         shot.draw(
             in: selectionRect,
             from: selectionRect,

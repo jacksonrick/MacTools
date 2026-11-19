@@ -15,6 +15,7 @@
 #   ./scripts/install.sh                 # 安装 Release 到 /Applications
 #   ./scripts/install.sh Debug           # 安装 Debug 构建
 #   ./scripts/install.sh Release --reset # 安装并重置屏幕录制授权记录后再启动
+#   ./scripts/install.sh Release --no-build   # 严格用现有产物，不自动补构建
 #   MACTOOLS_SIGN_IDENTITY="MacTools Dev" ./scripts/install.sh   # 强制指定签名身份
 set -euo pipefail
 
@@ -22,9 +23,11 @@ CONFIG="${1:-Release}"
 shift || true
 
 RESET_PERMISSION=0
+BUILD_FIRST=1
 for argument in "$@"; do
   case "$argument" in
     --reset) RESET_PERMISSION=1 ;;
+    --no-build) BUILD_FIRST=0 ;;
     *) echo "未知参数：$argument" >&2; exit 2 ;;
   esac
 done
@@ -34,9 +37,37 @@ SOURCE="$ROOT/build/Build/Products/$CONFIG/MacTools.app"
 BUNDLE_ID="dev.mactools.MacTools"
 
 if [[ ! -d "$SOURCE" ]]; then
-  echo "未找到 $CONFIG 构建产物：$SOURCE" >&2
-  echo "先跑 ./scripts/build.sh $CONFIG" >&2
-  exit 1
+  if [[ "$BUILD_FIRST" == "1" ]]; then
+    echo "没有 $CONFIG 产物，先构建…"
+    "$ROOT/scripts/build.sh" "$CONFIG"
+  else
+    echo "未找到 $CONFIG 构建产物：$SOURCE" >&2
+    echo "先跑 ./scripts/build.sh $CONFIG" >&2
+    exit 1
+  fi
+fi
+
+# 陈旧产物陷阱：本脚本只「安装」，不「构建」。改了源码直接 install，装上去的就是
+# 上一次构建的二进制 —— 现象是"明明改了却没反应"。
+# 真实踩过：改完悬停触发区跑 ./scripts/install.sh，装上去的是三天前的 Release
+# （Debug/Release 各自独立，默认装的是 Release），表现就像改动没生效。
+# 所以比对源码与产物时间，产物旧了就先构建；--no-build 可跳过。
+if [[ "$BUILD_FIRST" == "1" ]]; then
+  BINARY="$SOURCE/Contents/MacOS/MacTools"
+  STALE=0
+  # Debug 构建是 thin launcher + MacTools.debug.dylib，两个都要看。
+  if [[ -n "$(find "$ROOT/MacTools" -type f -name '*.swift' -newer "$BINARY" -print -quit 2>/dev/null)" ]]; then
+    STALE=1
+  elif [[ "$ROOT/MacTools.xcodeproj/project.pbxproj" -nt "$BINARY" ]]; then
+    STALE=1
+  elif [[ -f "$SOURCE/Contents/MacOS/MacTools.debug.dylib" \
+          && -n "$(find "$ROOT/MacTools" -type f -name '*.swift' -newer "$SOURCE/Contents/MacOS/MacTools.debug.dylib" -print -quit 2>/dev/null)" ]]; then
+    STALE=1
+  fi
+  if [[ "$STALE" == "1" ]]; then
+    echo "产物比源码旧，先构建 $CONFIG"
+    "$ROOT/scripts/build.sh" "$CONFIG"
+  fi
 fi
 
 # /Applications 通常可写；不可写时退到 ~/Applications（LaunchServices 同样认）。

@@ -58,7 +58,9 @@ struct SpotlightBarView: View {
         case .calculator: "输入计算表达式"
         case .json: "粘贴 JSON 后回车格式化"
         case .quickApps: "搜索应用"
-        case .screenshot, .calendar, .systemMonitor, .weather: ""
+        // 这些工具不显示顶部输入条（输入区在卡片内，或者根本没有浮层）。
+        case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
+             .codec, .crypto, .imageTools, .colorPicker: ""
         }
     }
 

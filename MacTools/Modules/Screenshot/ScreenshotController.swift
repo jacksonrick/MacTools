@@ -19,6 +19,8 @@ final class ScreenshotController {
     @ObservationIgnored var onStatus: ((String) -> Void)?
     /// 抓屏失败时把浮窗叫回来并给出原因，而不是静默什么都不发生。
     @ObservationIgnored var onCaptureFailed: ((String) -> Void)?
+    /// 本轮截图彻底结束（存 / 复制 / 取消 / 失败）。装配层用它解除"网格保持关闭"。
+    @ObservationIgnored var onOverlayEnd: (() -> Void)?
     /// 最近一次失败原因（诊断打印用）
     @ObservationIgnored private var lastFailure: String?
 
@@ -118,6 +120,7 @@ final class ScreenshotController {
             guard !shots.isEmpty else {
                 let reason = self.lastFailure ?? "未取到屏幕画面"
                 self.onCaptureFailed?("截图失败：\(reason)")
+                self.onOverlayEnd?()
                 return
             }
             guard self.overlay == nil else { return }
@@ -137,9 +140,11 @@ final class ScreenshotController {
                             self.onStatus?("截图已保存到 \(url.path)")
                         }
                     }
+                    self.onOverlayEnd?()
                 },
                 onCancel: { [weak self] in
                     self?.overlay = nil
+                    self?.onOverlayEnd?()
                 }
             )
             self.overlay = overlay
@@ -167,7 +172,11 @@ final class ScreenshotController {
         }
     }
 
-    private func captureScreens() async -> [ScreenCaptureShot] {
+    /// 冻结每块屏幕。
+    ///
+    /// `internal` 而不是 `private`：取色要走同一条抓屏链路（同一套屏幕录制权限，
+    /// 不会多一次授权弹窗、不会多一个系统面板）。
+    func captureScreens() async -> [ScreenCaptureShot] {
         let started = CFAbsoluteTimeGetCurrent()
         let available = await displays()
         guard !available.isEmpty else {

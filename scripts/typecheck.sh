@@ -43,25 +43,48 @@ build_stub() {
   if [[ ! -f "$WORK/$name.swiftmodule" || "$src" -nt "$WORK/$name.swiftmodule" ]]; then
     swiftc -emit-module -module-name "$name" -parse-as-library \
       -emit-module-path "$WORK/$name.swiftmodule" \
+      -I "$WORK" \
       -sdk "$SDK" -target "$TARGET" "$src"
   fi
 }
 
 build_stub GRDB "$SRC/GRDBStub.swift"
 build_stub SoulverCore "$SRC/SoulverStub.swift"
+build_stub SwiftTerm "$SRC/SwiftTermStub.swift"
+# SFTP 那条链（Citadel → swift-nio-ssh → swift-nio → swift-crypto）全是二进制依赖，
+# 离线时既拉不到也编不动，桩只保留我们调用到的入口。
+build_stub NIOCore "$SRC/NIOCoreStub.swift"
+build_stub Crypto "$SRC/CryptoStub.swift"
+build_stub _CryptoExtras "$SRC/CryptoExtrasStub.swift"
+build_stub Citadel "$SRC/CitadelStub.swift"
 
 typecheck() {
   local label="$1"; shift
   echo "── 类型检查 [$label] ──"
-  swiftc -typecheck \
+  # 先把输出收进变量再判定：直接跑的话 `set -e` 会在打印诊断前就退出，
+  # 只能看到一片空白。诊断原样打印，计数自己数，别写死 "0 warning"。
+  local out rc
+  out=$(swiftc -typecheck \
     -target "$TARGET" \
     -swift-version 6 \
     -sdk "$SDK" \
     -plugin-path "$PLUGINS" \
     -I "$WORK" \
     "$@" \
-    $(find "$ROOT/MacTools" -name "*.swift")
-  echo "   ✓ 0 error / 0 warning"
+    $(find "$ROOT/MacTools" -name "*.swift") 2>&1) && rc=0 || rc=$?
+  [[ -n "$out" ]] && print -r -- "$out"
+  local errs warns
+  errs=$(grep -c "error:" <<< "$out" || true)
+  warns=$(grep -c "warning:" <<< "$out" || true)
+  if (( rc != 0 )); then
+    echo "   ✗ ${errs} error / ${warns} warning"
+    return 1
+  fi
+  if (( warns > 0 )); then
+    echo "   ⚠ 0 error / ${warns} warning"
+  else
+    echo "   ✓ 0 error / 0 warning"
+  fi
 }
 
 for mode in "${MODES[@]}"; do

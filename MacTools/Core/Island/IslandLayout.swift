@@ -129,15 +129,23 @@ struct IslandLayout: Codable, Equatable, Sendable {
 
     // MARK: - 默认与清洗
 
-    /// 默认布局：1×1 工具排在首行，大组件先让位后放。
+    /// 默认布局：1×1 工具排在首行，大组件先让位后放，最后补齐不参与首行的 1×1。
     ///
     /// 顺序很关键 —— 先放大组件的话，组件会占掉首行左侧，把 1×1 的工具挤到第二行去。
+    ///
+    /// 三段式的来历：第 4 行右端有 4 个空格，新工具的 4 个 1×1 正好填进去。
+    /// 但如果它们也参与「首行先铺」，9 个 1×1 会占满首行（7 格）剩 2 个落到第 1 行，
+    /// 组件被整体推下去，默认布局变成 5 行 6 个洞。
+    /// 所以按 `prefersLeadingRow` 拆成「首行组 → 组件 → 补空组」，
+    /// 现有 9 个格子的落位一格都不动，`rowCount` 仍是 4。
     static func makeDefault(order: [ModuleID] = ModuleID.allCases) -> IslandLayout {
         var layout = IslandLayout(placements: [])
-        let singles = order.filter { $0.gridSpan.cellCount == 1 }
+        let leading = order.filter { $0.gridSpan.cellCount == 1 && $0.prefersLeadingRow }
         let widgets = order.filter { $0.gridSpan.cellCount > 1 }
-        for module in singles { _ = layout.placeFirstFree(module) }
+        let trailing = order.filter { $0.gridSpan.cellCount == 1 && !$0.prefersLeadingRow }
+        for module in leading { _ = layout.placeFirstFree(module) }
         for module in widgets { _ = layout.placeFirstFree(module) }
+        for module in trailing { _ = layout.placeFirstFree(module) }
         return layout
     }
 

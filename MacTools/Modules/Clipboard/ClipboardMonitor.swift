@@ -7,15 +7,13 @@ actor ClipboardMonitor {
     private var lastChangeCount: Int
     private var timer: DispatchSourceTimer?
     private let store: ClipboardStore
-    private var skipHandler: (@MainActor (String) -> Void)?
 
     init(store: ClipboardStore, initialChangeCount: Int) {
         self.store = store
         self.lastChangeCount = initialChangeCount
     }
 
-    func start(onSkipTooLong: @escaping @MainActor (String) -> Void) {
-        skipHandler = onSkipTooLong
+    func start() {
         guard timer == nil else { return }
 
         let timer = DispatchSource.makeTimerSource(queue: .main)
@@ -58,11 +56,9 @@ actor ClipboardMonitor {
         guard let text = snapshot.text, !text.isEmpty else { return }
 
         do {
-            let outcome = try await store.upsert(text: text)
-            if case .skippedTooLong = outcome {
-                let handler = skipHandler
-                await MainActor.run { handler?("超长已跳过") }
-            }
+            // 超长内容由 store 直接丢弃（不入库、也不截断）。这里刻意不做任何提示 ——
+            // 复制一段长日志就闪菜单栏图标属于纯噪音，已按要求去掉，与"截断"是两件事。
+            try await store.upsert(text: text)
         } catch {
             // 写入失败不打断主流程
         }

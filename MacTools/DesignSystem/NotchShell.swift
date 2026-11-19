@@ -2,16 +2,27 @@ import SwiftUI
 
 /// 从刘海垂下来的外壳。
 ///
-/// 上沿贴屏幕顶（两个顶角是直的，和屏幕顶边连成一片），下沿连续圆角。
-/// 顶角曾经做过"向外张开的凹角"，想让外壳看起来更像从屏幕里长出来的，
-/// 但那个外扩必须在岛体之外留出窗口宽度，实际观感是"顶部两侧各挂了一小块"，
-/// 反而更脏 —— 所以回到直角贴顶：屏幕顶边本身就是它的上边界，不需要额外造型。
+/// 两种顶角形态，对应两个不同的东西：
+/// - `.square`（网格）：上沿贴屏幕顶，两个顶角是直的 —— 屏幕顶边本身就是它的上边界，
+///   不需要额外造型。曾经做过"向外张开的凹角"，必须在岛体之外留窗口宽度，
+///   实际观感是"顶部两侧各挂了一小块"，反而更脏，所以回到直角贴顶。
+/// - `.rounded`（功能页）：功能页浮在菜单栏**下方**，四角都圆才像一张卡片。
+///   它以前也贴屏幕顶 + 直角顶角 —— 结果是圆形下摆配方形上沿，而且顶上那一条
+///   还被菜单栏压着看不见，"圆角外面还有直角"说的就是这个。
 ///
-/// 网格与工具浮层共用同一外壳形状 —— 视觉上是"网格换成了功能页"，
-/// 顶边一致、圆角一致，切换时没有位移跳跃。
+/// 两种形态的下沿圆角完全一致（`IslandMetrics.cornerRadius`）。
 struct NotchShellShape: InsettableShape {
+
+    enum TopCorners {
+        /// 顶角直角：贴屏幕顶的那一层（网格）。
+        case square
+        /// 顶角圆角：浮在菜单栏下方的那一层（工具功能页）。
+        case rounded
+    }
+
     /// 底部圆角。
     var radius: CGFloat = IslandMetrics.cornerRadius
+    var topCorners: TopCorners = .square
     var insetAmount: CGFloat = 0
 
     func inset(by amount: CGFloat) -> NotchShellShape {
@@ -29,13 +40,30 @@ struct NotchShellShape: InsettableShape {
 
         // 圆角不能超过自身尺寸的一半：收起动画里窗口只有 6pt 高，
         // 不夹一下就会画出反向曲线（形状自己咬住自己）。
-        let corner = min(max(radius - insetAmount, 0), min(r.width / 2, r.height))
+        let limit = min(r.width / 2, r.height / 2)
+        let corner = min(max(radius - insetAmount, 0), limit)
         let k = corner * Self.kappa
 
         var path = Path()
-        // 左上角：直角，贴屏幕顶。
-        path.move(to: CGPoint(x: r.minX, y: r.minY))
-        path.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        switch topCorners {
+        case .square:
+            // 左上角：直角，贴屏幕顶。
+            path.move(to: CGPoint(x: r.minX, y: r.minY))
+            path.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        case .rounded:
+            path.move(to: CGPoint(x: r.minX, y: r.minY + corner))
+            path.addCurve(
+                to: CGPoint(x: r.minX + corner, y: r.minY),
+                control1: CGPoint(x: r.minX, y: r.minY + corner - k),
+                control2: CGPoint(x: r.minX + corner - k, y: r.minY)
+            )
+            path.addLine(to: CGPoint(x: r.maxX - corner, y: r.minY))
+            path.addCurve(
+                to: CGPoint(x: r.maxX, y: r.minY + corner),
+                control1: CGPoint(x: r.maxX - corner + k, y: r.minY),
+                control2: CGPoint(x: r.maxX, y: r.minY + corner - k)
+            )
+        }
         // 右下圆角
         path.addLine(to: CGPoint(x: r.maxX, y: r.maxY - corner))
         path.addCurve(
@@ -57,12 +85,14 @@ struct NotchShellShape: InsettableShape {
 
 private struct NotchShellBackground: ViewModifier {
 
+    var topCorners: NotchShellShape.TopCorners
+
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.forceSolidSurfaces) private var forceSolid
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        let shape = NotchShellShape()
+        let shape = NotchShellShape(topCorners: topCorners)
         content
             .background {
                 Group {
@@ -77,6 +107,16 @@ private struct NotchShellBackground: ViewModifier {
                     }
                 }
             }
+            // 裁剪必须放在 `background` **之后**，把内容和外壳一起裁。
+            //
+            // 两件事都在这一步解决：
+            // 1. 玻璃材质自己那一层 backdrop 是按整块矩形铺的（`in: shape` 只约束形状，
+            //    不约束那张采样底图），圆角之外于是留着一块方方正正的底色 ——
+            //    "圆角外面还有直角"就是它；
+            // 2. 卡片自带的 `.shadow`（半径 30）会画到卡片之外，也就是画到窗口的透明
+            //    区域里，同样在圆弧外面留一圈被窗口边界硬切的灰影。
+            // 裁一次，壳外什么都不画（窗口投影由 WindowServer 按 alpha 形状另算）。
+            .clipShape(shape)
             .overlay {
                 shape.strokeBorder(
                     Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08),
@@ -95,7 +135,9 @@ private struct NotchShellBackground: ViewModifier {
 
 extension View {
     /// 刘海外壳背景。
-    func notchShell() -> some View {
-        modifier(NotchShellBackground())
+    ///
+    /// 默认顶角直角（网格贴屏幕顶）；功能页请显式传 `.rounded`。
+    func notchShell(topCorners: NotchShellShape.TopCorners = .square) -> some View {
+        modifier(NotchShellBackground(topCorners: topCorners))
     }
 }

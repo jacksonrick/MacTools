@@ -7,9 +7,11 @@ import AppKit
 /// 鼠标事件不需要辅助功能权限（只有键盘事件需要）。
 ///
 /// 两道闸门防误触 —— 少了任何一道，鼠标横向扫过菜单栏都会弹岛：
-/// 1. 在触发区里停留 `hoverDelay`（默认 200ms）
+/// 1. 指针在触发区（= 岛体本身，见 `IslandGeometry.triggerRect`）里
 /// 2. 期间没有按住鼠标键
-/// （"位移"不再作为闸门：它会把停留计时不断重置，见 `evaluate`。）
+/// 默认 `hoverDelay = 0`：进了岛就展开，不等。停留时长留给"拖窗口经过顶部"这类
+/// 偶发场景自己调（设置 → 灵动岛）。
+/// （"位移"不作为闸门：它会把停留计时不断重置，见 `evaluate`。）
 ///
 /// 靠近屏幕顶部时会短暂开启 `burst` 轮询（20Hz，最后一次移动后 1.2s 自动停）。
 /// 原因见 `startBurstTimer`：快速甩向刘海时，停住那一刻未必还有 `mouseMoved` 事件。
@@ -23,9 +25,19 @@ final class NotchSensor {
     /// 展开状态下，由 controller 提供"这个点是否还在岛内"。
     var isInsideIsland: ((CGPoint) -> Bool)?
 
-    var hoverDelay: TimeInterval = 0.20
+    /// 停留多久才展开。0 = 进了岛立刻展开（默认）。
+    var hoverDelay: TimeInterval = 0
     var isEnabled: Bool = true {
-        didSet { if !isEnabled { cancelDwell() } }
+        didSet {
+            guard isEnabled != oldValue else { return }
+            if isEnabled {
+                setAppActive(NSApp.isActive)
+            } else {
+                cancelDwell()
+                activeTimer?.invalidate()
+                activeTimer = nil
+            }
+        }
     }
     /// 网格当前是否展开（由 controller 同步）。
     var expanded: Bool = false {
@@ -47,6 +59,9 @@ final class NotchSensor {
     private var monitor: Any?
     private var pollTimer: Timer?
     private var burstTimer: Timer?
+    /// 本应用处于激活态时的补位轮询（见 `setAppActive`）。
+    private var activeTimer: Timer?
+    private var activeObservers: [NSObjectProtocol] = []
     private var dwellTask: Task<Void, Never>?
     private var exitTask: Task<Void, Never>?
     private var anchor: CGPoint?
@@ -58,6 +73,9 @@ final class NotchSensor {
     private static let burstInterval: TimeInterval = 0.05
     /// 最后一次鼠标事件之后还盯多久。
     private static let burstWindow: TimeInterval = 1.2
+    /// 激活态补位轮询的间隔。10Hz 足够（停留判定是 200ms），开销是每次一次
+    /// `mouseLocation` + 一次 `CGRect.contains`。
+    private static let activeInterval: TimeInterval = 0.1
 
     // MARK: - 生命周期
 
@@ -83,6 +101,9 @@ final class NotchSensor {
             RunLoop.main.add(timer, forMode: .common)
             pollTimer = timer
         }
+
+        observeAppActivation()
+        setAppActive(NSApp.isActive)
     }
 
     func stop() {
@@ -94,8 +115,64 @@ final class NotchSensor {
         pollTimer = nil
         burstTimer?.invalidate()
         burstTimer = nil
+        activeTimer?.invalidate()
+        activeTimer = nil
+        for observer in activeObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        activeObservers = []
         cancelDwell()
         cancelExit()
+    }
+
+    // MARK: - 激活态补位
+
+    /// 全局监听只收"发给**其他应用**的事件"（`addGlobalMonitorForEvents` 的定义）。
+    /// 本应用一旦成为激活应用，鼠标事件全归自己，监听彻底静音 ——
+    /// 表现就是：打开 SSH 窗口（切 `.regular` 并激活）或设置窗口之后，悬停刘海再也唤不出网格，
+    /// 展开后移开也不会收。所以激活期间改用 10Hz 轮询补位，失活就立刻停掉。
+    ///
+    /// 为什么不用 local monitor：菜单栏那块区域在应用激活后属于自己，但它是系统的
+    /// menu bar 窗口，`mouseMoved` 不保证派发给本应用，靠它只会时灵时不灵。
+    private func observeAppActivation() {
+        guard activeObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        activeObservers = [
+            center.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setAppActive(true) }
+            },
+            center.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setAppActive(false) }
+            },
+        ]
+    }
+
+    private func setAppActive(_ active: Bool) {
+        guard active else {
+            activeTimer?.invalidate()
+            activeTimer = nil
+            return
+        }
+        guard activeTimer == nil, isEnabled else { return }
+        let timer = Timer(timeInterval: Self.activeInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.evaluate(
+                    at: NSEvent.mouseLocation,
+                    isButtonDown: NSEvent.pressedMouseButtons != 0
+                )
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        activeTimer = timer
     }
 
     // MARK: - 事件
@@ -173,11 +250,14 @@ final class NotchSensor {
             return
         }
 
-        // 进入触发区就开始计时；**离开才取消**。
+        // 进入触发区：`hoverDelay` 为 0 就直接展开，否则开始计时、**离开才取消**。
         //
-        // 之前的写法是"位移超过 4pt 就重排计时"，本意是识别"路过"，
-        // 实际效果是鼠标在触发区里轻微抖动就不断把 160ms 重置回 0 —— 手感上就是"很难触发"。
-        // 真正该判的是"停留时长"，而路过的人本来就会在 hoverDelay 内离开触发区。
+        // 原地不动地重排计时的写法（"位移超过 4pt 就重置"）曾经让鼠标在区内一抖就把
+        // 计时清零 —— 手感上就是"很难触发"。真正该判的是"停留时长"，而路过的人
+        // 本来就会在 hoverDelay 内离开触发区。
+        //
+        // `anchor` 的另一层作用：展开过之后它不会被清掉（展开分支提前 return），
+        // 所以按 Esc 收起时光标还停在岛里也不会立刻二次弹开 —— 必须真的出去再进来。
         guard let screen = screen(containing: location),
               IslandGeometry.triggerRect(for: screen).contains(location),
               !isButtonDown else {
@@ -188,7 +268,13 @@ final class NotchSensor {
 
         guard anchor == nil else { return }   // 已经在区内等，计时继续
         anchor = location
-        scheduleDwell()
+        if hoverDelay > 0 {
+            scheduleDwell()
+        } else {
+            // 无停留要求：直接展开。不绕 Task —— 多一次 actor 跳转就是多一帧的延迟，
+            // 而"即刻"正是这个档位唯一的意义。
+            onTrigger?()
+        }
     }
 
     private func scheduleDwell() {

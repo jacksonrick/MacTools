@@ -15,7 +15,7 @@ import AppKit
 @MainActor
 enum HUDSnapshot {
 
-    static func capture(window: NSWindow, to path: String) throws {
+    static func capture(window: NSWindow, overlays: [NSWindow] = [], to path: String) throws {
         guard let view = window.contentView else {
             throw SnapshotError.noContentView
         }
@@ -25,6 +25,31 @@ enum HUDSnapshot {
             throw SnapshotError.bitmapUnavailable
         }
         view.cacheDisplay(in: view.bounds, to: rep)
+
+        // 独立的小窗口（取色的 loupe 就是这样一块）不在主窗口的视图树里，
+        // 只拍主窗口会把它整块漏掉。按两个窗口在屏幕上的相对位置叠上去。
+        if !overlays.isEmpty {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            for overlay in overlays {
+                guard let overlayView = overlay.contentView,
+                      let overlayRep = overlayView.bitmapImageRepForCachingDisplay(in: overlayView.bounds)
+                else { continue }
+                overlayView.layoutSubtreeIfNeeded()
+                overlayView.displayIfNeeded()
+                overlayView.cacheDisplay(in: overlayView.bounds, to: overlayRep)
+                guard let image = overlayRep.cgImage else { continue }
+                let target = NSRect(
+                    x: overlay.frame.minX - window.frame.minX,
+                    y: overlay.frame.minY - window.frame.minY,
+                    width: overlayView.bounds.width,
+                    height: overlayView.bounds.height
+                )
+                NSGraphicsContext.current?.cgContext.draw(image, in: target)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
         guard let data = rep.representation(using: .png, properties: [:]) else {
             throw SnapshotError.encodeFailed
         }
@@ -107,6 +132,46 @@ enum DebugScreenMock {
                    width: size.width * 0.7, height: 10).fill()
         }
         return image
+    }
+}
+
+/// 仅 DEBUG：编解码快照用的样例文本。
+///
+/// JWT 里的 `exp` 是固定的过去时间，就是为了让状态行稳定显示「已过期」——
+/// 这正是需要核对的那一类分支，用当前时间会随日期漂移，截图对不上。
+enum CodecDebugSeed {
+    static let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6Ik1hY1Rvb2xzIiwicm9sZSI6ImFkbWluIiwiaWF0IjoxNzYyMDAwMDAwLCJleHAiOjE3NjIwMDM2MDB9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+}
+
+/// 仅 DEBUG：图片工具快照用的样例图。
+///
+/// 走的是真文件、真 `CGImageSource`，不是往 model 里塞一个 NSImage ——
+/// 那样会绕过「读不出这张图」这条最该核的失败分支。
+enum ImageDebugSeed {
+
+    @MainActor
+    static func writeSamplePNG() -> URL? {
+        let size = NSSize(width: 480, height: 320)
+        let image = DebugScreenMock.image(size: size)
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let data = rep.representation(using: .png, properties: [:]) else {
+            return nil
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mactools-sample.png")
+        do {
+            try data.write(to: url)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    /// Base64 还原页的输入：整段放进一行，用来核「长文本折叠 + 1 MB 计数」。
+    static func sampleBase64(from url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return data.base64EncodedString()
     }
 }
 #endif

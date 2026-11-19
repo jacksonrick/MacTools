@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         #if DEBUG
         setvbuf(stdout, nil, _IONBF, 0)
+        // SFTP 连接受力测试：有环境变量就只跑探针，不建界面。
+        if SFTPProbe.runIfRequested() { return }
         #endif
 
         let environment = AppEnvironment()
@@ -53,6 +55,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 environment.openSettings(page: page)
             }
         }
+        if debugEnv["MACTOOLS_DEBUG_ISLAND_PROBE"] == "1" {
+            // 验证「应用激活时悬停仍能唤出网格」用：每 300ms 打印一次状态，
+            // 配合外部把鼠标挪到刘海（`CGWarpMouseCursorPosition`）即可判断。
+            Task { @MainActor in
+                for step in 1...40 {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    print("[probe] \(step) active=\(NSApp.isActive) grid=\(environment.grid.isOpen) panel=\(environment.grid.panel.isVisible)")
+                }
+            }
+        }
         if debugEnv["MACTOOLS_DEBUG_SHOW_ISLAND"] == "1" {
             // 交互/投影排查用：展开网格并保持运行（配合 screencapture 看真实窗口投影）。
             Task { @MainActor in
@@ -73,6 +85,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // 不能在 switch 之前就取窗口：工具浮层现在是「打开时才新建」的，
                 // 提前取到的永远是网格窗口。这里先让各分支自己指定，最后兜底再取。
                 var target: NSWindow?
+                // 独立于主窗口的小窗口（取色的 loupe），快照时要单独叠上去。
+                var overlays: [NSWindow] = []
+                // 抓版式用：`MACTOOLS_DEBUG_SSH_SEED=1` 造一批样例主机。
+                // 必须配合临时库（`CFFIXED_USER_HOME=/tmp/...`）跑，否则会污染真实记录。
+                // `=2` 只造一台必然连不上的主机，用来核对"测试连接失败"的弹窗。
+                if debugEnv["MACTOOLS_DEBUG_SSH_SEED"] == "2", environment.sshStore.hosts.isEmpty {
+                    environment.sshStore.save(SSHHost(
+                        name: "offline", host: "127.0.0.1", port: 9, username: "nobody"
+                    ))
+                }
+                if debugEnv["MACTOOLS_DEBUG_SSH_SEED"] == "1", environment.sshStore.hosts.isEmpty {
+                    let prod = environment.sshStore.addGroup(named: "生产环境")
+                    let dev = environment.sshStore.addGroup(named: "开发环境")
+                    // 空分组：核对"即使 0 台主机也要出现在侧栏"的版式。
+                    _ = environment.sshStore.addGroup(named: "归档")
+                    let samples = [
+                        SSHHost(groupID: prod?.id, name: "web-01", host: "10.0.1.12",
+                                username: "deploy", authKind: .key,
+                                identityPath: "~/.ssh/id_ed25519", quickIndex: 0,
+                                // 固定一个时间戳，方便核对"上次连接"的格式。
+                                lastConnectedAt: Date(timeIntervalSince1970: 1_762_000_000),
+                                sortIndex: 0),
+                        SSHHost(groupID: prod?.id, name: "db-01", host: "10.0.1.31",
+                                username: "root", password: "demo",
+                                defaultRemotePath: "/var/lib/backups",
+                                quickIndex: 1, sortIndex: 1),
+                        SSHHost(groupID: dev?.id, name: "staging", host: "staging.example.com",
+                                port: 2222, username: "ubuntu",
+                                defaultRemotePath: "/var/www/staging",
+                                quickIndex: 2, sortIndex: 2),
+                        SSHHost(groupID: dev?.id, name: "jenkins", host: "ci.internal",
+                                username: "admin", sortIndex: 3),
+                    ]
+                    for host in samples { environment.sshStore.save(host) }
+                    // 常用目录也造两条：抓 SFTP 快照时要能看到书签条。
+                    let home = FileManager.default.homeDirectoryForCurrentUser
+                    for name in ["Downloads", "Documents", "Desktop"] {
+                        environment.sshStore.addBookmark(path: home.appendingPathComponent(name).path)
+                    }
+                }
                 switch state {
                 case "clipboard": environment.router.open(.clipboard)
                 case "translation": environment.router.open(.translation, seed: "Hello, world.")
@@ -133,7 +185,191 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     } else if state == "json-edit" {
                         environment.json.beginEditing()
                     }
+                case "codec", "codec-base64", "codec-unicode", "codec-jwt":
+                    // 抓四页版式用：先 open（会触发 didEnter 归位到 URL/编码），再摆状态。
+                    // 顺序不能反 —— `input` 的读写都落在当前页签的槽位上。
+                    environment.router.open(.codec)
+                    switch state {
+                    case "codec-base64":
+                        environment.codec.tab = .base64
+                        environment.codec.input = "MacTools 编解码 · 全部本地运算，不上传"
+                    case "codec-unicode":
+                        environment.codec.tab = .unicode
+                        environment.codec.input = "中文转 Unicode，ASCII 原样保留"
+                    case "codec-jwt":
+                        environment.codec.tab = .jwt
+                        environment.codec.input = CodecDebugSeed.jwt
+                    default:
+                        environment.codec.tab = .url
+                        environment.codec.input =
+                            "https://example.com/search?q=mac tools&lang=zh-CN#results"
+                    }
+                case "crypto", "crypto-aes", "crypto-rsa":
+                    environment.router.open(.crypto)
+                    switch state {
+                    case "crypto-aes":
+                        environment.crypto.tab = .aes
+                        environment.crypto.aesInput = "The quick brown fox jumps over the lazy dog."
+                        environment.crypto.aesKey = "0123456789abcdef"
+                        environment.crypto.aesIV = "fedcba9876543210"
+                    case "crypto-rsa":
+                        // 生成密钥是秒级异步：给足时间再截，否则抓到的是"正在生成密钥…"。
+                        environment.crypto.tab = .rsa
+                        environment.crypto.generateRSAKey(size: .bits2048)
+                        for _ in 0..<40 {
+                            if !environment.crypto.rsaPublicPEM.isEmpty { break }
+                            try? await Task.sleep(for: .milliseconds(150))
+                        }
+                        environment.crypto.rsaInput = "MacTools"
+                    default:
+                        environment.crypto.tab = .hash
+                        environment.crypto.hashInput = "MacTools"
+                    }
+                case "imageTools", "imageTools-base64", "imageTools-jpeg", "imageTools-palette":
+                    environment.openToolWindow(.imageTools)
+                    if let url = ImageDebugSeed.writeSamplePNG() {
+                        switch state {
+                        case "imageTools-base64":
+                            environment.imageTools.model.tab = .base64
+                            if let text = ImageDebugSeed.sampleBase64(from: url) {
+                                environment.imageTools.model.base64Text = text
+                            }
+                        case "imageTools-jpeg":
+                            // 一步到位：转格式 + 缩放 + 降质量，验证合并后的单次编码。
+                            environment.imageTools.model.load(url: url)
+                            environment.imageTools.model.targetFormat = .jpeg
+                            environment.imageTools.model.quality = 0.6
+                            environment.imageTools.model.maxEdge = .px1280
+                        case "imageTools-palette":
+                            // 验证 PNG 减色：这是 PNG 唯一能真正压下来的旋钮。
+                            environment.imageTools.model.load(url: url)
+                            environment.imageTools.model.palette = .p256
+                        default:
+                            environment.imageTools.model.load(url: url)
+                        }
+                    }
+                    // 等转换 / 解码跑完（150ms 防抖 + 后台编码），否则抓到的是"正在…"。
+                    for _ in 0..<40 {
+                        let model = environment.imageTools.model
+                        let busy: Bool
+                        switch model.tab {
+                        case .convert:
+                            busy = model.outputByteCount == nil && model.conversionError == nil
+                        case .base64:
+                            busy = model.decoded == nil && model.base64Error == nil
+                        }
+                        if !busy { break }
+                        try? await Task.sleep(for: .milliseconds(150))
+                    }
+                    if let window = NSApp.windows.first(where: { $0.title == "MacTools 图片工具" }) {
+                        target = window
+                    }
+                case "colorPicker", "colorPicker-stress", "colorPicker-warp", "colorPicker-multi":
+                    // 覆盖层是铺满整屏的，用假桌面而不是真屏：真屏会拍到桌面隐私内容。
+                    // `colorPicker-multi` 给每块屏都铺一张假图，专门验证「多屏时 loupe 仍然只有一个」。
+                    let screens: [NSScreen] = state == "colorPicker-multi"
+                        ? NSScreen.screens
+                        : [NSScreen.main ?? NSScreen.screens.first].compactMap { $0 }
+                    let shots = screens.map {
+                        ScreenCaptureShot(screen: $0, image: DebugScreenMock.image(size: $0.frame.size))
+                    }
+                    if let screen = screens.first, !shots.isEmpty,
+                       let overlay = environment.colorPicker.debugPresent(shots: shots) {
+                        // loupe 与色值卡只在鼠标移动后出现，没有这一步截出来永远是空屏。
+                        try? await Task.sleep(for: .milliseconds(400))
+                        if state == "colorPicker-warp" {
+                            // 端到端验一次定位：把光标真正挪到屏幕上的某一点，
+                            // 再看覆盖层自己算出来的视图坐标是不是同一点。
+                            // 这一步能证明「loupe 跟不跟鼠标」不是靠肉眼看截图猜的。
+                            PickerOverlayView.debugFollowCount = 0
+                            let origin = NSEvent.mouseLocation
+                            let wanted = NSPoint(x: 620, y: 430)
+                            CGWarpMouseCursorPosition(
+                                CGPoint(x: wanted.x, y: screen.frame.height - wanted.y)
+                            )
+                            CGAssociateMouseAndMouseCursorPosition(1)
+                            try? await Task.sleep(for: .milliseconds(200))
+                            let resolved = overlay.debugSyncPointer() ?? .zero
+                            print("[warp] 目标 \(wanted) → 视图 \(resolved)"
+                                  + " · 系统鼠标 \(NSEvent.mouseLocation)"
+                                  + " · 窗口 \(overlay.debugWindows.first?.frame ?? .zero)")
+                            // 刷新驱动是否真的在跑（窗口不上屏时它也会 tick，只是提前 return）。
+                            print("[warp] 200ms 内刷新驱动 \(PickerOverlayView.debugFollowCount) 次")
+                            // 层级顺序：`orderedWindows` 从前往后，loupe 的索引必须更小。
+                            let ordered = NSApp.orderedWindows
+                            let loupeIndex = overlay.debugLoupeWindows.first
+                                .flatMap { ordered.firstIndex(of: $0) } ?? -1
+                            let backdropIndex = overlay.debugWindows.first
+                                .flatMap { ordered.firstIndex(of: $0) } ?? -1
+                            print("[warp] 层级 loupe=\(loupeIndex) backdrop=\(backdropIndex)（越小越靠前）")
+                            // 用完挪回去，别把用户的鼠标留在别处。
+                            CGWarpMouseCursorPosition(
+                                CGPoint(x: origin.x, y: screen.frame.height - origin.y)
+                            )
+                        } else {
+                            overlay.debugHover(at: NSPoint(
+                                x: screen.frame.width * 0.42,
+                                y: screen.frame.height * 0.62
+                            ))
+                        }
+                        if state == "colorPicker-stress" {
+                            // 拖动性能判据：底图必须 0 次重绘，loupe 组面积占比 < 2%。
+                            let result = overlay.debugMeasure(frames: 120)
+                            let ratio = String(format: "%.2f%%", result.chromeRatio * 100)
+                            let perFrame = String(format: "%.2fms", Double(result.milliseconds) / 120)
+                            print("[stress] 120 帧 \(result.milliseconds)ms（\(perFrame)/帧）"
+                                  + " · 底图重绘 \(result.backdropDraws) 次"
+                                  + " · loupe 绘制 \(result.chromeDraws) 次"
+                                  + " · 面积占比 \(ratio)")
+                        }
+                        // 多屏判据：覆盖层每屏一套，loupe 只有一个。
+                        print("[picker] 屏 \(shots.count) · 覆盖窗口 \(overlay.debugWindows.count)"
+                              + " · loupe 窗口 \(overlay.debugLoupeWindows.count)")
+                        if let window = overlay.debugWindows.first { target = window }
+                        overlays = overlay.debugLoupeWindows
+                    }
                 case "island", "screenshot", "bar": environment.showIsland()
+                case "ssh", "ssh-sftp", "ssh-sftp-live", "ssh-scroll":
+                    environment.openToolWindow(.ssh)
+                    if debugEnv["MACTOOLS_DEBUG_SSH_SELECT"] == "1" {
+                        environment.ssh.show(selecting: environment.sshStore.hosts.first?.id)
+                    }
+                    if state == "ssh-sftp", let host = environment.sshStore.hosts.first {
+                        // 假会话：只走渲染路径，不联网，用来核对双栏版式。
+                        environment.ssh.show(selecting: host.id)
+                        environment.ssh.previewSFTP(for: host)
+                    }
+                    if state == "ssh-scroll", let host = environment.sshStore.hosts.first {
+                        // 假会话 + 400 行滚回：核对终端滚动条外观（没内容不画滑块）。
+                        environment.ssh.previewTerminal(for: host)
+                    }
+                    if state == "ssh-sftp-live", let host = environment.sshStore.hosts.first {
+                        // 真连一次（配合 seed=2 的 127.0.0.1:9 必失败），核对失败态版式。
+                        environment.ssh.connectSFTP(for: host)
+                    }
+                    // 值给 `1` 连第一台；给主机名（如 `db-01`）就连那一台 ——
+                    // 核对"存了密码 + 指纹未确认"这类分支得挑特定的主机。
+                    if let raw = debugEnv["MACTOOLS_DEBUG_SSH_CONNECT"], raw != "0",
+                       let host = raw == "1"
+                        ? environment.sshStore.hosts.first
+                        : environment.sshStore.hosts.first(where: { $0.name == raw }) {
+                        environment.sshStore.markConnected(hostID: host.id)
+                        environment.ssh.openTerminal(for: host)
+                    }
+                    if let sshWindow = NSApp.windows.first(where: { $0.title == "MacTools SSH" }) {
+                        // 核对滚动条是否跟随滚轮：和滚轮走同一条 `scrollUp`。
+                        if let raw = debugEnv["MACTOOLS_DEBUG_SCROLL_LINES"], let lines = Int(raw) {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            environment.ssh.debugScrollActiveTerminal(lines: lines)
+                        }
+                        if debugEnv["MACTOOLS_DEBUG_SSH_SHEET"] != nil {
+                            // sheet 是独立子窗口，要等它挂上再换目标。
+                            try? await Task.sleep(for: .milliseconds(700))
+                            target = sshWindow.attachedSheet ?? sshWindow
+                        } else {
+                            target = sshWindow
+                        }
+                    }
                 case "settings":
                     environment.openSettings(page: page)
                     if let settingsWindow = NSApp.windows.first(where: { $0.title == "MacTools 设置" }) {
@@ -185,9 +421,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 default: environment.showIsland()
                 }
-                try? await Task.sleep(for: .milliseconds(900))
+                // 默认 900ms 足够让 SwiftUI 铺完版式；要截"跑起来之后"的画面
+                // （ssh 握手、指纹提示、传输进度）就用 `MACTOOLS_DEBUG_SNAPSHOT_DELAY_MS` 拉长。
+                let settle = debugEnv["MACTOOLS_DEBUG_SNAPSHOT_DELAY_MS"].flatMap(Int.init) ?? 900
+                try? await Task.sleep(for: .milliseconds(settle))
                 do {
-                    try HUDSnapshot.capture(window: target ?? environment.activeWindow, to: snapshotPath)
+                    let window = target ?? environment.activeWindow
+                    // 抓歪了先看这一行：入场动画从 6pt 细边"垂"下来，
+                    // 若抓到 6 高就说明截在了动画首帧（或动画根本没推进）。
+                    print("[snapshot] 目标窗口 \(window.title) frame=\(window.frame)")
+                    try HUDSnapshot.capture(window: window, overlays: overlays, to: snapshotPath)
                     print("[snapshot] \(state) → \(snapshotPath)")
                 } catch {
                     print("[snapshot] 失败：\(error)")

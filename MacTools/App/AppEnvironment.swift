@@ -28,10 +28,28 @@ final class AppEnvironment: ToolPresenting {
     let systemMonitor: SystemMonitor
     let weather: WeatherStore
     let screenshot: ScreenshotController
+    let ssh: SSHWindowController
+    let sshStore: SSHStore
+    let codec: CodecController
+    let crypto: CryptoController
+    let imageTools: ImageToolsWindowController
+    let colorPicker: ColorPickerController
     private let clipboardMonitor: ClipboardMonitor
 
     /// 当前工具浮层。0..1 个，关闭即置 nil。
     private var toolPanel: ToolPanel?
+
+    /// 悬停展开的抑制截止时间。
+    ///
+    /// 截图 / 取色在「收起网格 → 冻结画面上屏」之间有一段几百毫秒的空窗期：
+    /// 这段时间里 `router.level` 还是 `.hidden`，`showIsland` 的两道闸门（悬停开、
+    /// 没有浮层）都拦不住它。光标本来就停在刘海附近（刚点完格子），于是网格又被
+    /// 叫回来 —— 而这时正好在抓屏，网格会被拍进冻结画面：表现就是"点取色，
+    /// 网格闪一下"或者"取色画面里卡着一块网格"。
+    ///
+    /// 用截止时间而不是布尔值：任何一条异常路径（权限弹窗、抓屏失败、覆盖层被系统
+    /// 收走）漏掉解除，也只会让悬停最多哑掉几秒，不会永久失效。
+    private var hoverSuspendedUntil: Date = .distantPast
 
     @ObservationIgnored weak var menuBar: MenuBarController?
     @ObservationIgnored private var localKeyMonitor: Any?
@@ -111,11 +129,30 @@ final class AppEnvironment: ToolPresenting {
         let screenshot = ScreenshotController(settings: settings, permissions: permissions)
         self.screenshot = screenshot
 
+        // 只建 store 与 controller，不建窗口：窗口在第一次 show() 时才构造，
+        // 避免拖慢菜单栏启动（AGENTS.md §1 第 6 条）。
+        let sshStore = SSHStore(database: database)
+        self.sshStore = sshStore
+        self.ssh = SSHWindowController(store: sshStore, settings: settings)
+
+        // 新增的四个工具。
+        // - 编解码 / 加解密：浮层，输入在卡片内（顶部输入条装不下多行）
+        // - 图片工具：常规窗口（要拖拽，浮层的"失焦即收"会毁掉拖到一半的手势）
+        // - 取色：动作型，点一下直接进全屏覆盖层
+        let codec = CodecController()
+        let crypto = CryptoController()
+        self.codec = codec
+        self.crypto = crypto
+        self.imageTools = ImageToolsWindowController()
+        self.colorPicker = ColorPickerController(screenshot: screenshot, permissions: permissions)
+
         router.register(calculator)
         router.register(clipboard)
         router.register(translation)
         router.register(json)
         router.register(quickApps)
+        router.register(codec)
+        router.register(crypto)
         router.register(ScreenshotController.Module(controller: screenshot))
         router.settings = settings
         router.presenter = self
@@ -126,6 +163,7 @@ final class AppEnvironment: ToolPresenting {
         startClipboardMonitor()
         installLayoutObserver()
         screenshot.warmUpIfAuthorized()
+        wireActionLifecycle()
 
         // 下调存储上限要立刻淘汰，但滑杆拖动时 didSet 跟着刷新率走：
         // 每一下都是一次「DELETE … WHERE id NOT IN (SELECT … LIMIT n)」全表扫描。
@@ -187,6 +225,23 @@ final class AppEnvironment: ToolPresenting {
         sensor.start()
     }
 
+    /// 动作型工具（截图 / 取色）的收尾回调：一结束就解除悬停抑制。
+    private func wireActionLifecycle() {
+        screenshot.onOverlayEnd = { [weak self] in
+            self?.hoverSuspendedUntil = .distantPast
+        }
+        colorPicker.onEnd = { [weak self] in
+            self?.hoverSuspendedUntil = .distantPast
+        }
+    }
+
+    /// 抓屏前先收网格并**钉住**：这段空窗期里悬停闸门是失效的（见 `hoverSuspendedUntil`）。
+    /// 3 秒只是兜底上限，正常路径由 `onOverlayEnd` / `onEnd` 提前解除。
+    private func suspendHoverForCapture() {
+        hoverSuspendedUntil = Date().addingTimeInterval(3)
+        dismissIsland(animated: false)
+    }
+
     /// 布局变化 → 窗口高度跟着变（唯一需要重新布局的时机）。
     private func installLayoutObserver() {
         settings.onIslandLayoutChanged = { [weak self] rows in
@@ -201,6 +256,8 @@ final class AppEnvironment: ToolPresenting {
     func showIsland() {
         guard settings.islandHoverEnabled else { return }
         guard router.level == .hidden else { return }
+        // 动作型工具抓屏期间不许复活（见 `hoverSuspendedUntil`）。
+        guard Date() >= hoverSuspendedUntil else { return }
         if settings.islandDisableInFullScreen,
            let screen = PanelPositioner.activeScreen(),
            IslandGeometry.isMenuBarHidden(on: screen) {
@@ -270,6 +327,13 @@ final class AppEnvironment: ToolPresenting {
             return AnyView(SystemMonitorWidgetView(monitor: systemMonitor))
         case .weather:
             return AnyView(WeatherWidgetView(store: weather))
+        case .ssh:
+            // 卡片只读：快捷位的数据在 M2 接入，这里先只给入口。
+            return AnyView(SSHIslandCard(
+                store: sshStore,
+                onOpen: { [weak self] in self?.openSSHWindow() },
+                onOpenHost: { [weak self] host in self?.openSSHWindow(selecting: host.id) }
+            ))
         default:
             return AnyView(IslandIconContent(module: module))
         }
@@ -290,17 +354,28 @@ final class AppEnvironment: ToolPresenting {
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.frame = NSRect(origin: .zero, size: PanelPositioner.panelSize)
-        hosting.autoresizingMask = [.width, .height]
-        panel.contentView = hosting
+
+        // 用一层翻转容器托住 hosting，且**关掉自动调整子视图**：
+        // 入场动画把窗口从 6pt 拉到全高，期间 contentView 会被窗口改小，
+        // 如果 hosting 跟着缩，SwiftUI 就会重新布局（卡片被压扁、内容居中裁切）。
+        // 现在 hosting 尺寸永远是最终值，窗口变矮只裁掉下半截 —— 这正是"从上往下展开"。
+        let container = ToolPanelContainer()
+        container.addSubview(hosting)
+        panel.contentView = container
 
         // 按内容量高度：列表类卡片本身是固定 400，量出来仍是 530+；
         // 计算器 / 翻译这类内容矮的会明显收窄，不再留一大片空白。
         hosting.layoutSubtreeIfNeeded()
         let fitted = hosting.fittingSize.height
         let height = min(max(fitted, PanelPositioner.minPanelHeight), PanelPositioner.maxPanelHeight)
+        hosting.frame = NSRect(
+            x: 0, y: 0,
+            width: PanelPositioner.panelWidth, height: height
+        )
         panel.setContentSize(NSSize(width: PanelPositioner.panelWidth, height: height))
 
-        panel.positionOnActiveScreen()
+        // 顶边不动、只长高度：面板从菜单栏下沿垂下来，和网格收起是同一套节奏。
+        panel.playEntrance()
 
         toolPanel = panel
         return panel
@@ -311,17 +386,36 @@ final class AppEnvironment: ToolPresenting {
         toolPanel = nil
     }
 
-    func launchAction(_ tool: ModuleID) {
+    func openToolWindow(_ tool: ModuleID) {
         switch tool {
-        case .screenshot:
-            beginScreenshot()
+        case .ssh:
+            openSSHWindow()
+        case .imageTools:
+            imageTools.show()
         default:
             break
         }
     }
 
-    func dismissIsland() {
-        grid.hideImmediately()
+    func launchAction(_ tool: ModuleID) {
+        switch tool {
+        case .screenshot:
+            beginScreenshot()
+        case .colorPicker:
+            beginColorPicker()
+        default:
+            break
+        }
+    }
+
+    func dismissIsland(animated: Bool) {
+        // 动画版：网格窗口缩回刘海（0.16s），与此同时功能页正从刘海垂下来。
+        // 截图 / SSH 窗口走同步版 —— 半透明网格会被拍进截图里。
+        if animated {
+            grid.hide()
+        } else {
+            grid.hideImmediately()
+        }
         sensor.expanded = false
     }
 
@@ -352,8 +446,13 @@ final class AppEnvironment: ToolPresenting {
             return AnyView(JSONModuleView(controller: json, router: router))
         case .quickApps:
             return AnyView(QuickAppsModuleView(controller: quickApps, router: router))
-        // 动作型与组件型都没有浮层，理论上到不了这里。
-        case .screenshot, .calendar, .systemMonitor, .weather:
+        case .codec:
+            return AnyView(CodecModuleView(controller: codec, router: router))
+        case .crypto:
+            return AnyView(CryptoModuleView(controller: crypto, router: router))
+        // 动作型、组件型、窗口型都没有浮层，理论上到不了这里。
+        case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
+             .imageTools, .colorPicker:
             return AnyView(EmptyView())
         }
     }
@@ -400,6 +499,9 @@ final class AppEnvironment: ToolPresenting {
         switch action {
         case .screenshot:
             beginScreenshot()
+        case .colorPicker:
+            // 动作型：不建浮层，直接进全屏覆盖层（会先收网格、并钉住防止它复活）。
+            beginColorPicker()
         case .selectionTranslate:
             beginSelectionTranslate()
         default:
@@ -409,6 +511,11 @@ final class AppEnvironment: ToolPresenting {
 
     // MARK: - 模块入口
 
+    private func openSSHWindow(selecting hostID: String? = nil) {
+        dismissIsland(animated: false)
+        ssh.show(selecting: hostID)
+    }
+
     private func beginScreenshot() {
         screenshot.onStatus = { [weak self] message in
             self?.router.flashStatus(message)
@@ -416,13 +523,20 @@ final class AppEnvironment: ToolPresenting {
         // 抓屏失败（冷启动时 SCK 偶尔拿不到画面）不能静默：把网格叫回来并说明原因。
         screenshot.onCaptureFailed = { [weak self] message in
             guard let self else { return }
+            // 先解除抑制再叫回网格，否则 `showIsland` 会把这次恢复也拦掉。
+            self.hoverSuspendedUntil = .distantPast
             self.showIsland()
             self.router.flashStatus(message, duration: .seconds(6))
         }
 
         // 网格哪怕半透明也会被拍进去；`orderOut` 是同步的，随后立刻抓屏既不入镜也无竞态。
-        dismissIsland()
+        suspendHoverForCapture()
         screenshot.beginCapture()
+    }
+
+    private func beginColorPicker() {
+        suspendHoverForCapture()
+        colorPicker.begin()
     }
 
     /// ⌥T：取词 → 直达翻译浮层 → 自动发起翻译。
@@ -452,13 +566,8 @@ final class AppEnvironment: ToolPresenting {
     }
 
     private func startClipboardMonitor() {
-        let router = self.router
-        let menuBarRef: () -> MenuBarController? = { [weak self] in self?.menuBar }
         Task { [clipboardMonitor] in
-            await clipboardMonitor.start { message in
-                router.flashStatus(message)
-                menuBarRef()?.flashIcon()
-            }
+            await clipboardMonitor.start()
         }
     }
 
@@ -486,6 +595,12 @@ final class AppEnvironment: ToolPresenting {
         switch event.keyCode {
         case 36, 76:
             guard !markedText else { return false }
+            // ⇧↩ 留给卡片内的多行编辑器换行（编解码 / 加解密）。
+            // 这两个工具没有顶部输入条，编辑器自己就是唯一输入源；
+            // 这里截走 ⇧↩ 的话，用户永远打不出第二行。
+            if event.modifierFlags.contains(.shift), router.currentModule?.usesInlineEditor == true {
+                return false
+            }
             return router.handle(.enter)
         case 53:
             guard !markedText else { return false }
@@ -497,7 +612,12 @@ final class AppEnvironment: ToolPresenting {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.command), !flags.contains(.option), !flags.contains(.control) {
             if let characters = event.charactersIgnoringModifiers, characters.count == 1 {
-                return router.handle(.command(characters.lowercased()))
+                let character = characters.lowercased()
+                // ⇧ 单独一档：`⌘C` 交给系统复制选区，`⌘⇧C` 才是复制整个结果。
+                if flags.contains(.shift) {
+                    return router.handle(.commandShift(character))
+                }
+                return router.handle(.command(character))
             }
         }
         return false

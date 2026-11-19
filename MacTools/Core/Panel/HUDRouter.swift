@@ -14,6 +14,9 @@ enum HUDKey: Equatable {
     case backspace
     /// ⌘ + 字符，如 "1"…"9"、"p"、"s"
     case command(String)
+    /// ⌘⇧ + 字符。单独一档的理由：`⌘C` 必须留给系统（复制选中片段），
+    /// 而「复制整个结果」需要另找一个不被占用的组合 —— 那就是 `⌘⇧C`。
+    case commandShift(String)
 }
 
 /// 功能视图的键盘处理器。路由把按键按当前激活的功能派发给对应控制器。
@@ -41,8 +44,14 @@ protocol ToolPresenting: AnyObject {
     func dismissToolPanel()
     /// 无浮层的动作型工具（截图）。
     func launchAction(_ tool: ModuleID)
+    /// 窗口型工具（SSH）：开常规 mac 窗口并前置，不复用 HUD 的焦点模型。
+    func openToolWindow(_ tool: ModuleID)
     /// 收起网格（打开浮层前必须先收，否则两个窗口会叠在一起）。
-    func dismissIsland()
+    ///
+    /// `animated`：功能页用 true —— 网格缩回刘海的同时面板从刘海垂下来，
+    /// 两段动画叠在一起，才不像"先关一个窗、再开另一个窗"。
+    /// 截图 / SSH 窗口用 false：它们和网格不是同一层，慢慢收反而挡事（还会被拍进去）。
+    func dismissIsland(animated: Bool)
 }
 
 /// 顶层状态机：`hidden` ↔ `module(tool)`。
@@ -121,7 +130,11 @@ final class HUDRouter {
         case .module(.translation): translationSource
         case .module(.json): jsonSource
         case .module(.quickApps): quickAppsQuery
-        case .module(.screenshot), .module(.calendar), .module(.systemMonitor), .module(.weather): ""
+        // 其余工具没有顶部输入条：输入区在自己的卡片里（编解码 / 加解密），
+        // 或者根本没有浮层（截图 / 组件 / 窗口 / 取色）。
+        case .module(.screenshot), .module(.calendar), .module(.systemMonitor),
+             .module(.weather), .module(.ssh), .module(.codec), .module(.crypto),
+             .module(.imageTools), .module(.colorPicker): ""
         }
     }
 
@@ -147,7 +160,8 @@ final class HUDRouter {
             jsonSource = value
         case .quickApps:
             quickAppsQuery = value
-        case .screenshot, .calendar, .systemMonitor, .weather:
+        case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
+             .codec, .crypto, .imageTools, .colorPicker:
             return
         }
         controllers[module]?.didChangeText(value, router: self)
@@ -165,13 +179,18 @@ final class HUDRouter {
     ///
     /// - `.action`（截图）：不建窗，直接执行；
     /// - `.widget`（日历）：格子本身就是全部内容，点了什么都不做，**也不收起网格**；
+    /// - `.window`（SSH）：交给装配层开真窗口，路由不进入 `module` 态（它没有浮层）；
     /// - `.page`：建窗、抢键盘、交给控制器。
     func open(_ tool: ModuleID, seed: String? = nil) {
         switch tool.presentation {
         case .widget:
             return
+        case .window:
+            presenter?.dismissIsland(animated: false)
+            presenter?.openToolWindow(tool)
+            return
         case .action:
-            presenter?.dismissIsland()
+            presenter?.dismissIsland(animated: false)
             presenter?.launchAction(tool)
             return
         case .page:
@@ -192,7 +211,8 @@ final class HUDRouter {
         dismissTask?.cancel()
         focusLossTask?.cancel()
         isDismissing = false
-        presenter?.dismissIsland()
+        // 只在这一条路上用动画：网格缩回刘海、面板同时垂下来，是同一件事的两半。
+        presenter?.dismissIsland(animated: true)
 
         guard let panel = presenter?.presentToolPanel(for: tool) else { return }
         self.panel = panel
@@ -321,6 +341,13 @@ final class HUDRouter {
             return true
         }
 
+        // ⇧ 组合没人接手时退回"不带 ⇧ 的同一字符"：
+        // 既保住 `⌘⇧C 在 JSON 里也等于复制` 这类既有行为，
+        // 又不用让每个控制器都写一遍两态。
+        if case .commandShift(let character) = key {
+            return handle(.command(character))
+        }
+
         switch key {
         case .escape:
             close()
@@ -378,7 +405,8 @@ final class HUDRouter {
             jsonSource = seed ?? ""
         case .quickApps:
             quickAppsQuery = ""
-        case .screenshot, .calendar, .systemMonitor, .weather:
+        case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
+             .codec, .crypto, .imageTools, .colorPicker:
             break
         }
         textToken += 1

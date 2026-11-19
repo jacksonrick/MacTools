@@ -77,6 +77,10 @@ final class SettingsStore {
         static let weatherResolvedCity = "weather.resolvedCity"
         /// 最后一次成功的天气快照（冷启动先显示它，避免一上来是 "—°"）。
         static let weatherSnapshot = "weather.snapshot"
+        // SSH
+        static let sshFontSize = "ssh.fontSize"
+        static let sshScrollback = "ssh.scrollback"
+        static let sshAutoAcceptHostKey = "ssh.autoAcceptHostKey"
     }
 
     /// 剪贴板上限：最多 500 条、单条最多 256 KB。
@@ -99,14 +103,33 @@ final class SettingsStore {
     /// 功能在网格里的默认顺序（= 声明顺序）。
     static var defaultOrder: [ModuleID] { ModuleID.allCases }
 
-    /// 悬停触发延迟档位（秒）。0.1–0.5，够密也够短：
-    /// 再短会误触（鼠标横向扫过菜单栏就弹），再长就开始觉得"怎么还不出来"。
-    static let hoverDelayOptions: [Double] = [0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50]
+    /// 悬停触发延迟档位（秒）。0 = 进岛即展开。
+    /// 触发区已经收到岛体本身（见 `IslandGeometry.triggerRect`），"路过"这件事由
+    /// "有没有进岛"来挡，所以默认 0；其余档位留给"拖动经过顶部时不想被弹"的场景。
+    static let hoverDelayOptions: [Double] = [0, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50]
 
     /// 系统监控刷新间隔（秒）。1–5 秒、整秒：再短就是每秒一次 mach 调用（岛还开着时
     /// 每秒唤醒一次 CPU 采样没必要），再长数字就成了"历史值"。
     static let monitorIntervalRange: ClosedRange<Double> = 1...5
     static let defaultMonitorInterval: Double = 2
+
+    /// SSH 终端字号档位。等宽系统字体在这些档位上都对得上像素网格。
+    static let sshFontSizeOptions: [Double] = [10, 11, 11.5, 12, 12.5, 13, 14, 15, 16, 18]
+    static let defaultSSHFontSize: Double = 12.5
+    /// SSH 滚回行数档位。
+    static let sshScrollbackOptions: [Int] = [500, 2000, 5000, 10000]
+    static let defaultSSHScrollback: Int = 2000
+    /// 首次连接要不要自动接受主机指纹（等价 `StrictHostKeyChecking=accept-new`）。
+    ///
+    /// 默认**开**：不开的话，第一次连一台新机器必须在终端里手打 `yes`，
+    /// 而且接下来那次密码也只能手输（askpass 会把 yes/no 也当成密码回答，
+    /// 见 `SSHTerminalProcess.shouldUseAskpass`）—— 一次连接要手动两遍，
+    /// 这是用户明确要求去掉的重复操作。
+    ///
+    /// 打开后的行为仍然**不是** `StrictHostKeyChecking=no`：指纹**变了**（换机器、
+    /// 或者中间人）照样拒绝并报错，`known_hosts` 里已有的记录依然严格比对。
+    /// 只有"这台主机完全没有记录"这一种情况才自动放行，并写进 known_hosts。
+    static let defaultSSHAutoAcceptHostKey = true
 
     /// 和风天气默认 API 地址。
     ///
@@ -119,6 +142,7 @@ final class SettingsStore {
     static let defaultShortcuts: [HotkeyManager.Action: HotkeyManager.Shortcut] = [
         .screenshot: .init(keyCode: 21, modifiers: HotkeyManager.carbonOption | HotkeyManager.carbonShift),   // ⌥⇧4
         .selectionTranslate: .init(keyCode: 17, modifiers: HotkeyManager.carbonOption), // ⌥T
+        .ssh: .init(keyCode: 1, modifiers: HotkeyManager.carbonOption),                  // ⌥S
     ]
 
     @ObservationIgnored private let database: AppDatabase
@@ -208,6 +232,37 @@ final class SettingsStore {
     /// 快捷应用的 .app 路径，顺序即九宫格顺序。
     var quickApps: [String] {
         didSet { saveQuickApps() }
+    }
+
+    // MARK: - SSH
+
+    /// 终端字号。10–18pt，0.5 一档：等宽字体每档 1px 差，再细就滑不准。
+    var sshFontSize: Double {
+        didSet {
+            persist(Key.sshFontSize) { [database, sshFontSize] in
+                database.setDouble(sshFontSize, forKey: Key.sshFontSize)
+            }
+        }
+    }
+
+    /// 终端滚回行数。档位见 `sshScrollbackOptions`：
+    /// 行数越多，SwiftTerm 那边一次性分配的环形缓冲越大（每行约 2KB），
+    /// 10000 行 ≈ 20MB —— 所以给上限，不开放无限。
+    var sshScrollback: Int {
+        didSet {
+            persist(Key.sshScrollback) { [database, sshScrollback] in
+                database.setInt(sshScrollback, forKey: Key.sshScrollback)
+            }
+        }
+    }
+
+    /// 首次连接自动接受主机指纹。见 `defaultSSHAutoAcceptHostKey`。
+    var sshAutoAcceptHostKey: Bool {
+        didSet {
+            persist(Key.sshAutoAcceptHostKey) { [database, sshAutoAcceptHostKey] in
+                database.setBool(sshAutoAcceptHostKey, forKey: Key.sshAutoAcceptHostKey)
+            }
+        }
     }
 
     // MARK: - 天气（和风）
@@ -350,15 +405,24 @@ final class SettingsStore {
         hotkeys = Self.loadHotkeys(from: database)
 
         islandHoverEnabled = database.bool(forKey: Key.islandHoverEnabled) ?? true
-        // 旧存档里的 0.16 已经不在档位里（档位改成了 0.10–0.50 七档）→ 落到默认 0.20。
-        let savedDelay = database.double(forKey: Key.islandHoverDelay) ?? 0.20
-        islandHoverDelay = Self.hoverDelayOptions.contains(savedDelay) ? savedDelay : 0.20
+        // 旧存档里的 0.16 已经不在档位里 → 落到默认 0（进岛即展开）。
+        let savedDelay = database.double(forKey: Key.islandHoverDelay) ?? 0
+        islandHoverDelay = Self.hoverDelayOptions.contains(savedDelay) ? savedDelay : 0
         islandDisableInFullScreen = database.bool(forKey: Key.islandDisableFullScreen) ?? true
         // 老存档没有这一项 → 默认 2 秒；越界值（手改过库）夹回 1–5。
         let savedInterval = database.double(forKey: Key.islandMonitorInterval) ?? Self.defaultMonitorInterval
         islandMonitorInterval = min(max(savedInterval.rounded(), Self.monitorIntervalRange.lowerBound),
                                     Self.monitorIntervalRange.upperBound)
         quickApps = Self.loadQuickApps(from: database)
+
+        // 手改过库时落到最近的合法档位，而不是把奇怪的字号直接塞给终端。
+        let savedFont = database.double(forKey: Key.sshFontSize) ?? Self.defaultSSHFontSize
+        sshFontSize = Self.sshFontSizeOptions.contains(savedFont) ? savedFont : Self.defaultSSHFontSize
+        let savedScrollback = database.int(forKey: Key.sshScrollback) ?? Self.defaultSSHScrollback
+        sshScrollback = Self.sshScrollbackOptions.contains(savedScrollback)
+            ? savedScrollback : Self.defaultSSHScrollback
+        sshAutoAcceptHostKey = database.bool(forKey: Key.sshAutoAcceptHostKey)
+            ?? Self.defaultSSHAutoAcceptHostKey
 
         weatherAPIHost = database.string(forKey: Key.weatherAPIHost) ?? Self.defaultWeatherHost
         weatherAPIKey = database.string(forKey: Key.weatherAPIKey) ?? ""

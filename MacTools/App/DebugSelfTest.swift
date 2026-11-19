@@ -30,6 +30,16 @@ enum DebugSelfTest {
 
         print("\n=== SELFTEST START ===")
 
+        // 有一批断言是「浮层拿到 key」，而窗口只有在应用处于前台时才可能成为 key。
+        // 直接 exec 二进制（不是从 Finder 启动）时系统不会自动激活它 ——
+        // 前台正好是别的 App 时，这一整串断言会集体失败，看着像回归，其实只是没人点它。
+        // 无前台会话的环境（CI、SSH、锁屏）激活会失败，下面这行提示用于区分两种情况。
+        NSApp.activate(ignoringOtherApps: true)
+        await settle(0.2)
+        if !NSApp.isActive {
+            print("   ⚠︎ 应用未能激活：键盘 / 焦点类断言不可信，其余断言仍然有效")
+        }
+
         // 布局归一到默认（用户可能拖过图标），结束前还原。
         let savedLayout = environment.settings.islandLayout
         environment.settings.islandLayout = .makeDefault()
@@ -280,14 +290,14 @@ enum DebugSelfTest {
                && HotkeyManager.Action.screenshot.targetModule == nil)
         expect("动作型入口不参与工具热键", HotkeyManager.Action(module: .screenshot) == nil)
         expect("组件型入口不参与工具热键", HotkeyManager.Action(module: .calendar) == nil)
-        // 快捷应用的浮层已经没有任何入口，所以它也不该再出现在「工具快捷键」里。
+        // 快捷应用的浮层已经没有任何入口，所以它也不该再出现在「快捷键」页里。
         expect("快捷应用不再有快捷键入口", HotkeyManager.Action(module: .quickApps) == nil)
         expect("旧 toggleHUD 入口已移除", HotkeyManager.Action(rawValue: "toggleHUD") == nil)
 
         // 13d-0. 设置档位与外壳几何
         let delays = SettingsStore.hoverDelayOptions
-        expect("悬停档位覆盖 0.10–0.50 且递增",
-               delays.first == 0.10 && delays.last == 0.50
+        expect("悬停档位 0（立即）–0.50 且递增",
+               delays.first == 0 && delays.last == 0.50
                && zip(delays, delays.dropFirst()).allSatisfy { $0 < $1 })
         expect("菜单栏图标五档且符号不重复",
                MenuBarIconMode.allCases.count == 5
@@ -322,6 +332,29 @@ enum DebugSelfTest {
             await settle(0.35)
             expect("进过岛后再离开才收起", exits == 1)
             probe.expanded = false
+        }
+
+        // 13d-1b. 触发区就是岛体，且延迟为 0 时进岛即刻展开。
+        //   触发区曾经是缺口左右各外扩 56pt，鼠标扫过菜单栏就会弹 —— 这里锁住"不再外扩"。
+        if let screen = NSScreen.screens.first {
+            if let notch = IslandGeometry.notchRect(for: screen) {
+                expect("触发区严格等于刘海缺口（不外扩）",
+                       IslandGeometry.triggerRect(for: screen) == notch)
+            }
+            let trigger = IslandGeometry.triggerRect(for: screen)
+            let probe = NotchSensor()
+            var triggers = 0
+            probe.onTrigger = { triggers += 1 }
+            probe.hoverDelay = 0
+            probe.evaluate(at: CGPoint(x: trigger.midX, y: trigger.midY), isButtonDown: false)
+            expect("延迟 0：进岛即展开，不等", triggers == 1)
+            // 按住鼠标键经过不算
+            let pressed = NotchSensor()
+            var pressedTriggers = 0
+            pressed.onTrigger = { pressedTriggers += 1 }
+            pressed.hoverDelay = 0
+            pressed.evaluate(at: CGPoint(x: trigger.midX, y: trigger.midY), isButtonDown: true)
+            expect("按住鼠标键经过不展开", pressedTriggers == 0)
         }
 
         // 13d-2. 网格布局：落位 / 越界 / 紧凑化 / 序列化 / 清洗
@@ -367,8 +400,9 @@ enum DebugSelfTest {
         expect("落位后无重叠", !overlapping(gridLayout))
         expect("紧凑化把悬空块上提", {
             gridLayout.compact()
-            // 第 6 列的 0–2 行被日历（5,0 2×2）和天气（5,2 2×1）占着，所以只能提到第 3 行。
-            return gridLayout.placement(of: .json)?.row == 3
+            // 最后那一列 0–3 行被日历（2×2）、天气（2×1）和取色占着，
+            // 所以只能提到第 4 行。默认布局从 24 格变成 28 格后，这里从 3 变成了 4。
+            return gridLayout.placement(of: .json)?.row == 4
         }())
         expect("紧凑化幂等", {
             let before = gridLayout
@@ -694,11 +728,15 @@ enum DebugSelfTest {
                 _ = try? await tempStore.upsert(text: "hello world \(index)")
             }
             let kept = (try? await tempStore.count()) ?? -1
-            expect("淘汰后仅保留 maxClips 条 (20)", kept == 20)
+            // 淘汰不再"每插一条就跑一次全表 DELETE"：改成 60s 一次 + 超限兜底，
+            // 所以短时间连插几十条会停在**软上限**（maxClips + evictSlack）以内，
+            // 不会立刻回到 20。精确的上限由 `enforceLimit()` 保证（下面断言）。
+            let softLimit = 20 + ClipboardStore.evictSlack(for: 20)
+            expect("短时插入停在软上限内 (20…\(softLimit))", kept >= 20 && kept <= softLimit)
 
             _ = try? await tempStore.upsert(text: "hello world 29")
             let afterDuplicate = (try? await tempStore.count()) ?? -1
-            expect("重复内容不新增行", afterDuplicate == 20)
+            expect("重复内容不新增行", afterDuplicate == kept)
 
             let hits = (try? await tempStore.search("hello world 29", limit: 5)) ?? []
             expect("FTS5 搜索命中", hits.first?.content == "hello world 29")
@@ -706,6 +744,11 @@ enum DebugSelfTest {
             _ = try? await tempStore.upsert(text: "中文剪贴板测试内容")
             let cjkHits = (try? await tempStore.search("剪贴", limit: 5)) ?? []
             expect("中文子串搜索命中", cjkHits.contains { $0.content == "中文剪贴板测试内容" })
+
+            // 硬上限：启动、下调上限、清空都走 enforceLimit()，必须立即收口。
+            try? await tempStore.enforceLimit()
+            expect("enforceLimit() 立即收口到 maxClips (20)",
+                   (try? await tempStore.count()) == 20)
 
             let longText = String(repeating: "a", count: 4096)
             let longOutcome = try? await tempStore.upsert(text: longText)
@@ -1211,6 +1254,8 @@ enum DebugSelfTest {
         // 20c. 覆盖层底图必须是**不透明**位图，并且真的压暗了。
         //      这个覆盖层窗口上 alpha < 1 的像素不会合成：早期用「底图画一遍 +
         //      再叠 35% 黑」，屏幕上只会看到桌面原样，表现就是「按了截图没反应」。
+        //      现在压暗改由 `FrozenBackdropView`（子视图）里的一层半透明黑承担
+        //      ——子视图的 alpha 是正常的——这里断言的是它落屏后的最终像素。
         let dimmed = SelectionOverlay.debugDimmedImage(canvas)
         expect("覆盖层底图是不透明位图",
                dimmed.cgImage(forProposedRect: nil, context: nil, hints: nil)?.alphaInfo == .noneSkipLast)
@@ -1382,6 +1427,262 @@ enum DebugSelfTest {
         expect("屏幕录制状态查询无副作用",
                permissions.hasScreenRecording == CGPreflightScreenCaptureAccess())
 
+        // 28. SSH：卡片类型、主机 CRUD、卡位上限、标签复用规则
+        expect("SSH 是窗口型（不进浮层）", ModuleID.ssh.presentation == .window)
+        expect("SSH 占 3×1", ModuleID.ssh.gridSpan == GridSpan(3, 1))
+        expect("SSH 有自己的网格位置", environment.settings.islandLayout.placement(of: .ssh) != nil)
+
+        let sshStore = environment.sshStore
+        // 认证可以完全不填：ssh 自己会用 agent / config / 默认私钥，连上再输密码也行。
+        // 这条断言守的是"表单不许因为没填凭据就拦住保存"。
+        expect("认证方式支持「自动」", SSHAuthKind(rawValue: "auto") == .automatic)
+        expect("新建主机默认是自动认证", SSHHost(host: "h", username: "u").authKind == .automatic)
+        expect("只填地址和用户名就算已配置（不要求凭据）",
+               SSHHost(host: "h", username: "u", authKind: .automatic).isConfigured)
+        expect("自动认证的 ssh 命令不带 -i",
+               !SSHHost(host: "h", username: "u", authKind: .automatic).sshCommand.contains(" -i "))
+        expect("SFTP 的默认私钥顺序是 ed25519 优先",
+               SFTPConnection.defaultIdentityCandidates.first == "~/.ssh/id_ed25519")
+        // 临时主机：id 带前缀，跑完删掉，绝不动用户已有记录。
+        let tempID = "selftest-\(UUID().uuidString.prefix(8))"
+        var probe = SSHHost(
+            groupID: nil,
+            name: "selftest",
+            host: "127.0.0.1",
+            port: 2222,
+            username: "tester",
+            authKind: .password,
+            password: "p",
+            sortIndex: 9_999
+        )
+        probe.id = tempID
+        sshStore.save(probe)
+        expect("主机写入后能读回", sshStore.host(id: tempID)?.host == "127.0.0.1")
+        expect("端口不进千分位（存的是 2222）", sshStore.host(id: tempID)?.port == 2222)
+        expect("SSH 命令带非默认端口", sshStore.host(id: tempID)?.sshCommand.contains("-p 2222") == true)
+
+        // known_hosts 的查询串：非 22 端口在文件里写成 `[host]:port`，
+        // 拿裸主机名去查是查不到的（这正是"终端连过了、SFTP 还说没确认过指纹"的原因）。
+        expect("known_hosts：22 端口用裸主机名",
+               KnownHosts.query(host: "example.com", port: 22) == "example.com")
+        expect("known_hosts：非 22 端口用 [host]:port",
+               KnownHosts.query(host: "example.com", port: 2222) == "[example.com]:2222")
+        expect("known_hosts：没记录过的主机不算已信任",
+               !KnownHosts.contains(host: "selftest.invalid", port: 2222))
+        // 真实查找：本机 known_hosts 里若已有非 22 端口的记录，必须查得到。
+        // 这条用例就是当初 `-p` 那个 bug 的照妖镜（之前恒返回"没确认过"）。
+        if let probe = SelfTestKnownHostsProbe.bracketedEntry() {
+            expect("known_hosts：非 22 端口的真实记录能查到（\(probe.host):\(probe.port)）",
+                   KnownHosts.contains(host: probe.host, port: probe.port))
+        }
+
+        // 指纹没记录、又没开 accept-new 时不能用 askpass：`SSH_ASKPASS_REQUIRE=force`
+        // 会把"是否确认主机指纹"也交给 askpass，它只回答密码 → ssh 拿到不合法答案后
+        // 静默空转，标签永远停在"连接中"。
+        expect("没存密码就不用 askpass",
+               !SSHTerminalProcess.shouldUseAskpass(
+                   password: nil, hostKeyKnown: true, autoAcceptHostKey: true))
+        expect("空密码不用 askpass",
+               !SSHTerminalProcess.shouldUseAskpass(
+                   password: "", hostKeyKnown: true, autoAcceptHostKey: true))
+        expect("指纹没确认过、也没开自动接受时不用 askpass",
+               !SSHTerminalProcess.shouldUseAskpass(
+                   password: "p", hostKeyKnown: false, autoAcceptHostKey: false))
+        expect("指纹已确认就可以静默登录",
+               SSHTerminalProcess.shouldUseAskpass(
+                   password: "p", hostKeyKnown: true, autoAcceptHostKey: false))
+        // 开了 accept-new 就没有 yes/no 了，askpass 只会被问到密码 ——
+        // 这是"首次连接一次成功、不用手输"的关键组合。
+        expect("开了自动接受时首次连接也能静默登录",
+               SSHTerminalProcess.shouldUseAskpass(
+                   password: "p", hostKeyKnown: false, autoAcceptHostKey: true))
+
+        // 卡位上限是 3：第四个必须返回 .full，取消一个之后又能加进去。
+        let filled = sshStore.quickHosts.count
+        expect("卡位已满时返回 .full", filled < 3 || sshStore.setQuick(hostID: tempID, enabled: true) == .full)
+        if let first = sshStore.quickHosts.first, filled >= 3 {
+            let freedIndex = first.quickIndex
+            _ = sshStore.setQuick(hostID: first.id, enabled: false)
+            expect("腾出卡位后可加入", sshStore.setQuick(hostID: tempID, enabled: true) == .ok)
+            // 快捷位是三个**固定卡位**（按 quickIndex 排序展示），新加的主机填的是
+            // 刚才腾出来的那个位置，而不是排到末尾 —— 原来这里断言 `last`，只要三个
+            // 卡位凑满就会失败（之前一直没执行，是因为快捷位数量不足 3）。
+            expect("新加的回填腾出的卡位",
+                   sshStore.quickHosts.contains { $0.id == tempID && $0.quickIndex == freedIndex })
+            _ = sshStore.setQuick(hostID: tempID, enabled: false)
+            _ = sshStore.setQuick(hostID: first.id, enabled: true)
+        } else {
+            expect("空卡位可直接加入", sshStore.setQuick(hostID: tempID, enabled: true) == .ok)
+            _ = sshStore.setQuick(hostID: tempID, enabled: false)
+        }
+
+        sshStore.markConnected(hostID: tempID)
+        expect("连接时间已记录", sshStore.host(id: tempID)?.lastConnectedAt != nil)
+
+        // 常用目录：加两次只有一条，删掉即空。
+        let markPath = "/tmp/mactools-selftest-bookmark"
+        sshStore.addBookmark(path: markPath)
+        sshStore.addBookmark(path: markPath)
+        expect("常用目录去重", sshStore.bookmarks.filter { $0 == markPath }.count == 1)
+        sshStore.removeBookmark(path: markPath)
+        expect("常用目录可移除", !sshStore.bookmarks.contains(markPath))
+
+        // 文件列表三列排序：目录永远在前，同一列再点翻方向，换列用该列的默认方向
+        // （名称升序、时间/大小降序 —— 点"大小"是想找最大的，给升序等于白点一次）。
+        let sortSamples = [
+            SFTPEntry(name: "big.txt", path: "/big.txt", isDirectory: false,
+                      size: 9_000, modified: Date(timeIntervalSince1970: 300), permissions: nil),
+            SFTPEntry(name: "adir", path: "/adir", isDirectory: true,
+                      size: 0, modified: Date(timeIntervalSince1970: 100), permissions: nil),
+            SFTPEntry(name: "small.txt", path: "/small.txt", isDirectory: false,
+                      size: 10, modified: Date(timeIntervalSince1970: 500), permissions: nil),
+            SFTPEntry(name: "zdir", path: "/zdir", isDirectory: true,
+                      size: 0, modified: Date(timeIntervalSince1970: 900), permissions: nil),
+        ]
+        var fileSort = SFTPFileSort()
+        expect("默认按名称升序、目录在前",
+               fileSort.sorted(sortSamples).map(\.name) == ["adir", "zdir", "big.txt", "small.txt"])
+        fileSort.toggle(.name)
+        expect("再点名称翻成降序（目录之间也翻）",
+               fileSort.sorted(sortSamples).map(\.name) == ["zdir", "adir", "small.txt", "big.txt"])
+        fileSort.toggle(.size)
+        expect("换到大小列默认降序（最大在前）",
+               fileSort.sorted(sortSamples).map(\.name) == ["adir", "zdir", "big.txt", "small.txt"])
+        fileSort.toggle(.modified)
+        expect("换到更新时间列默认降序（最新在前）",
+               fileSort.sorted(sortSamples).map(\.name) == ["zdir", "adir", "small.txt", "big.txt"])
+        fileSort.toggle(.modified)
+        expect("更新时间列再点翻成升序（最旧在前）",
+               fileSort.sorted(sortSamples).map(\.name) == ["adir", "zdir", "big.txt", "small.txt"])
+        // 同值兜底按名称升序：没有它，相同大小的文件每次刷新顺序都可能变。
+        let tieSamples = [
+            SFTPEntry(name: "b.log", path: "/b.log", isDirectory: false, size: 5, modified: nil, permissions: nil),
+            SFTPEntry(name: "a.log", path: "/a.log", isDirectory: false, size: 5, modified: nil, permissions: nil),
+        ]
+        var tieSort = SFTPFileSort()
+        tieSort.toggle(.size)
+        expect("同大小时按名称升序兜底",
+               tieSort.sorted(tieSamples).map(\.name) == ["a.log", "b.log"])
+
+        // 标签规则：同主机默认复用，⌥（forceNew）才开第二个；关窗清空。
+        if let host = sshStore.host(id: tempID) {
+            let manager = environment.ssh.sessionsForTesting
+            let a = manager.openTerminal(for: host)
+            let b = manager.openTerminal(for: host)
+            expect("同主机默认复用标签", a.id == b.id && manager.terminalTabs.count >= 1)
+            let c = manager.openTerminal(for: host, forceNew: true)
+            expect("forceNew 开新标签", c.id != a.id)
+            expect("标签数随之增加", manager.terminalTabs.contains { $0.id == c.id })
+            manager.close(c.id)
+            expect("关标签后移除", !manager.tabs.contains { $0.id == c.id })
+            expect("活动标签仍在", manager.active != nil)
+
+            // 关标签前的确认：连着 / 正在传输的才拦，已经断了的直接关。
+            // 判据集中在 `SSHTab.closingWarning`，界面只负责"有值就弹窗"。
+            let terminal = SSHSession(host: host)
+            terminal.phase = .ready
+            expect("已连接的终端标签要确认",
+                   terminal.closingWarning?.contains("ssh 进程") == true)
+            terminal.phase = .detached(0)
+            expect("远端已退出的终端不再确认", terminal.closingWarning == nil)
+
+            let sftp = SFTPSession.preview(host: host, store: sshStore)
+            sftp.transfer = .running(name: "a.zip", fraction: 0.42)
+            expect("传输中要确认，且带文件名与进度",
+                   sftp.closingWarning?.contains("a.zip") == true
+                       && sftp.closingWarning?.contains("42%") == true)
+            sftp.transfer = .idle
+            sftp.phase = .failed
+            expect("连失败的 SFTP 不再确认", sftp.closingWarning == nil)
+
+            // 侧栏拖拽宽度：只有这一处会写偏好，夹取规则错了就会留下一个"开窗就歪"的值。
+            expect("侧栏宽度低于下限要夹住",
+                   SSHColumnWidth.clamp(120) == SSHColumnWidth.min)
+            expect("侧栏宽度高于上限要夹住",
+                   SSHColumnWidth.clamp(900) == SSHColumnWidth.max)
+            expect("侧栏宽度默认值在范围内",
+                   SSHColumnWidth.clamp(SSHColumnWidth.default) == SSHColumnWidth.default)
+            expect("侧栏宽度脏值落回默认",
+                   SSHColumnWidth.clamp(.nan) == SSHColumnWidth.default
+                       && SSHColumnWidth.clamp(.infinity) == SSHColumnWidth.default)
+
+            // 侧栏小点：同一台主机开多个标签时，绿色不能被一个断掉的旧标签压掉。
+            // 判据是 `SSHSessionManager.dominant`，界面只负责把它的结果画成颜色。
+            expect("多标签里有已连接就报已连接",
+                   SSHSessionManager.dominant([.detached, .ready]) == .ready)
+            expect("只有连接中时报连接中",
+                   SSHSessionManager.dominant([.connecting]) == .connecting)
+            expect("失败优先于已断开",
+                   SSHSessionManager.dominant([.detached, .failed]) == .failed)
+            expect("只有一个已断开时就是已断开",
+                   SSHSessionManager.dominant([.idle, .detached]) == .detached)
+            expect("没开过会话就没有状态",
+                   SSHSessionManager.dominant([]) == nil)
+
+            // 目录上传：远端那一层目录结构完全靠这里的相对路径建出来，
+            // 算错就会把整棵树平铺到当前目录里。
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mactools-sftp-\(UUID().uuidString)")
+            let nested = root.appendingPathComponent("a/b")
+            try? FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            try? Data("x".utf8).write(to: nested.appendingPathComponent("c.txt"))
+            try? Data("yy".utf8).write(to: root.appendingPathComponent("a/d.txt"))
+            try? Data("z".utf8).write(to: root.appendingPathComponent(".hidden"))
+            let manifest = SFTPConnection.localFiles(in: root)
+            expect("目录上传只收普通文件（跳过隐藏项）", manifest.count == 2)
+            expect("相对路径按层级算",
+                   Set(manifest.map(\.relative)) == ["a/b/c.txt", "a/d.txt"])
+            expect("大小逐个文件带出来",
+                   manifest.first { $0.relative == "a/d.txt" }?.size == 2)
+            try? FileManager.default.removeItem(at: root)
+
+            // 主机的「默认目录」：`~` 是 shell 语法，SFTP 服务端不认，必须先折成相对路径，
+            // 否则一个 `~/www` 会让连接直接落到"没有这个路径"。
+            expect("默认目录里的 ~ 换成相对路径",
+                   SFTPConnection.expand("~") == "." && SFTPConnection.expand("~/www") == "./www")
+            expect("绝对路径与前后空格原样处理",
+                   SFTPConnection.expand("  /var/www/site ") == "/var/www/site")
+            expect("空默认目录当成登录目录", SFTPConnection.expand("   ") == ".")
+        }
+
+        // PTY 生命周期：起一个真进程 → 让它自己退出 → 再 close 一次 → 释放。
+        // 这条路径曾经会在 `SSHTerminalProcess` 释放时 abort：
+        // 挂起的写事件源不能随对象一起释放（libdispatch: Release of an inactive
+        // object），用户看到的就是"ssh 里敲 Ctrl-D / 关标签，整个 App 闪退"。
+        if let host = sshStore.host(id: tempID) {
+            setenv("MACTOOLS_DEBUG_PTY_SHELL", "/bin/sh", 1)
+            let state = SelfTestPTYState()
+            var pty: SSHTerminalProcess? = try? SSHTerminalProcess.start(
+                host: host,
+                cols: 80,
+                rows: 24,
+                password: nil,
+                autoAcceptHostKey: true,
+                onData: { bytes in state.received(bytes.count) },
+                onExit: { _ in state.exited = true }
+            )
+            unsetenv("MACTOOLS_DEBUG_PTY_SHELL")
+            expect("PTY 能创建", pty != nil)
+            if let running = pty {
+                running.write(ArraySlice("echo selftest\nexit 0\n".utf8))
+                for _ in 0..<60 {
+                    if state.exited { break }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                expect("PTY 能读到输出", state.bytes > 0)
+                expect("PTY 进程自己退出会回调", state.exited)
+                running.close()
+            }
+            // 丢弃最后一个引用：deinit 里要能安全收拾事件源。
+            pty = nil
+            expect("PTY 释放后不崩溃", pty == nil)
+        }
+
+        sshStore.delete(hostID: tempID)
+        expect("临时主机已清理", sshStore.host(id: tempID) == nil)
+
+        await checkCodecAndCrypto()
+
         // 还原用户布局（exit 不执行 defer，必须在 exit 之前）。
         environment.settings.islandLayout = savedLayout
 
@@ -1393,10 +1694,244 @@ enum DebugSelfTest {
         exit(failures.isEmpty ? 0 : 1)
     }
 
+    /// 编解码 / 加解密 / 图片还原的引擎层验收。
+    ///
+    /// 这四类工具没有状态机可点，能验的就是"输入 → 输出"本身，所以这里全部走
+    /// **官方向量**或**往返**：自己写的 MD5、自己解的 JWT 三段、自己拼的 AES 参数，
+    /// 没有对照就等于没验过。纯函数，不碰 UI，也不需要网络。
+    private static func checkCodecAndCrypto() async {
+
+        // MARK: 摘要（官方向量）
+
+        let abc = HashEngine.hash("abc", uppercase: false)
+        expect("MD5 官方向量", abc.md5 == "900150983cd24fb0d6963f7d28e17f72")
+        expect("MD5 空串向量",
+               HashEngine.hash("", uppercase: false).md5 == "d41d8cd98f00b204e9800998ecf8427e")
+        expect("SHA-1 官方向量", abc.sha1 == "a9993e364706816aba3e25717850c26c9cd0d89d")
+        expect("SHA-256 官方向量",
+               abc.sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        expect("SHA-512 长度",
+               HashEngine.hash("abc", uppercase: false).sha512.count == 128)
+        expect("大写开关只影响大小写",
+               HashEngine.hash("abc", uppercase: true).sha256 == abc.sha256.uppercased())
+
+        // MARK: URL
+
+        let urlSample = "中文 a+b & c=d/😀"
+        expect("URL 组件往返",
+               (try? CodecEngine.urlDecode(
+                   CodecEngine.urlEncode(urlSample, component: true, plusForSpace: false),
+                   plusAsSpace: false
+               )) == urlSample)
+        expect("URL 组件把空格转成 %20",
+               CodecEngine.urlEncode("a b", component: true, plusForSpace: false) == "a%20b")
+        expect("URL 表单把空格转成 +",
+               CodecEngine.urlEncode("a b", component: true, plusForSpace: true) == "a+b")
+        expect("URL 解码可把 + 当空格",
+               (try? CodecEngine.urlDecode("a+b", plusAsSpace: true)) == "a b")
+        expect("URL 解码不擅自把 + 当空格",
+               (try? CodecEngine.urlDecode("a+b", plusAsSpace: false)) == "a+b")
+        expect("URL 坏转义要报错", (try? CodecEngine.urlDecode("%zz", plusAsSpace: false)) == nil)
+
+        // MARK: Base64
+
+        expect("Base64 往返",
+               (try? CodecEngine.base64Decode(
+                   CodecEngine.base64Encode("中文🚀", urlSafe: false, wrapAt76: false)
+               )) == "中文🚀")
+        // 这三种都是真实粘贴里最常见的脏数据：少了 =、被邮件客户端断行、带 data: 前缀。
+        expect("Base64 容错：缺 padding",
+               (try? CodecEngine.base64Decode("aGVsbG8")) == "hello")
+        expect("Base64 容错：含换行",
+               (try? CodecEngine.base64Decode("aGVs\nbG8=")) == "hello")
+        expect("Base64 容错：data: 前缀",
+               (try? CodecEngine.base64Decode("data:text/plain;base64,aGVsbG8=")) == "hello")
+        expect("Base64 非法字符要报错", (try? CodecEngine.base64Decode("!!!!")) == nil)
+
+        // MARK: Unicode
+
+        let unicode = CodecEngine.unicodeEncode(
+            "中文😀 A", style: .js, uppercase: false, onlyNonASCII: true, surrogatePairs: true
+        )
+        expect("Unicode 编码跳过 ASCII 并走代理对",
+               unicode == "\\u4e2d\\u6587\\ud83d\\ude00 A", unicode)
+        expect("Unicode 往返",
+               (try? CodecEngine.unicodeDecode(unicode)) == "中文😀 A",
+               (try? CodecEngine.unicodeDecode(unicode)) ?? "throw")
+        expect("Unicode 能解 &#x 实体",
+               (try? CodecEngine.unicodeDecode("&#x4e2d;")) == "中")
+
+        // MARK: JWT（示例 token 的 exp 固定在 2025-11，永远处于"已过期"分支）
+
+        let token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+            + ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6Ik1hY1Rvb2xzIiwicm9sZSI6ImFkbWluIiwiaWF0IjoxNzYyMDAwMDAwLCJleHAiOjE3NjIwMDM2MDB9"
+            + ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        if let jwt = try? CodecEngine.decodeJWT(token) {
+            expect("JWT 段数与签名", jwt.signature.count == 43)
+            expect("JWT alg 解析", jwt.algorithm == "HS256", jwt.algorithm ?? "nil")
+            expect("JWT payload 字段数", jwt.payloadFieldCount == 5)
+            expect("JWT 冒号前不留空格", jwt.payload.contains("\"sub\": \"1234567890\""))
+            expect("JWT exp 解析", jwt.expiresAt != nil)
+        } else {
+            expect("JWT 解码示例 token", false, "解不开")
+        }
+        expect("JWT 段数不足要报错", (try? CodecEngine.decodeJWT("abc.def")) == nil)
+        expect("JWT 非法 payload 要报错",
+               (try? CodecEngine.decodeJWT("eyJhIjoxfQ.!!!!.sig")) == nil)
+
+        // MARK: AES
+
+        let aesKey = "0123456789abcdef"
+        let aesIV = "fedcba9876543210"
+        do {
+            let cipher = try AESEngine.encrypt(
+                "hello 世界", keyText: aesKey, keyFormat: .text, ivText: aesIV,
+                mode: .cbc, usesPadding: true, output: .base64
+            )
+            let plain = try AESEngine.decrypt(
+                cipher, keyText: aesKey, keyFormat: .text, ivText: aesIV,
+                mode: .cbc, usesPadding: true, output: .base64
+            )
+            expect("AES-CBC 往返", plain == "hello 世界")
+        } catch {
+            expect("AES-CBC 往返", false, "\(error)")
+        }
+        do {
+            // GCM 的 nonce 是 12 字节，不是 16 —— 这里顺手把"位数给错要报错"也验了。
+            let nonce = "0123456789ab"
+            let cipher = try AESEngine.encrypt(
+                "hello", keyText: aesKey, keyFormat: .text, ivText: nonce,
+                mode: .gcm, usesPadding: false, output: .base64
+            )
+            let plain = try AESEngine.decrypt(
+                cipher, keyText: aesKey, keyFormat: .text, ivText: nonce,
+                mode: .gcm, usesPadding: false, output: .base64
+            )
+            expect("AES-GCM 往返", plain == "hello")
+        } catch {
+            expect("AES-GCM 往返", false, "\(error)")
+        }
+        expect("AES 密钥长度不对要报错", {
+            (try? AESEngine.encrypt(
+                "x", keyText: "short", keyFormat: .text, ivText: aesIV,
+                mode: .cbc, usesPadding: true, output: .base64
+            )) == nil
+        }())
+
+        // MARK: RSA（真生成一对 2048，再走一遍加解密；PEM 解析也一并覆盖）
+
+        do {
+            let pair = try await RSAEngine.generate(size: .bits2048)
+            let cipher = try RSAEngine.encrypt(
+                "mac", publicPEM: pair.publicPEM, padding: .pkcs1, output: .base64
+            )
+            let plain = try RSAEngine.decrypt(
+                cipher, privatePEM: pair.privatePEM, padding: .pkcs1, input: .base64
+            )
+            expect("RSA 2048 往返", plain == "mac")
+            expect("RSA 单块上限 245 字节",
+                   RSAEngine.maxPlaintextBytes(publicPEM: pair.publicPEM, padding: .pkcs1) == 245)
+            expect("RSA 私钥能认出位数",
+                   RSAEngine.keySizeInBits(pem: pair.privatePEM, isPrivate: true) == 2048)
+        } catch {
+            expect("RSA 2048 往返", false, "\(error)")
+        }
+
+        // MARK: 图片（Base64 → 图片）
+
+        // 1×1 透明 PNG，手写常量：不要为了自检去读磁盘上的图片文件。
+        let onePixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        if let loaded = try? Base64Image.decode(onePixel) {
+            expect("Base64 → 图片尺寸", loaded.pixelWidth == 1 && loaded.pixelHeight == 1)
+        } else {
+            expect("Base64 → 图片尺寸", false, "1×1 PNG 解不开")
+        }
+        // `sanitize` 只做清洗：剥前缀、丢空白、URL-safe 还原、补齐 `=`。
+        // 3 个字符要补成 4 的倍数，所以期望值末尾带一个 `=`。
+        expect("Base64 图片剥离 data: 前缀与空白",
+               Base64Image.sanitize("data:image/png;base64,AA\n A ") == "AAA=",
+               Base64Image.sanitize("data:image/png;base64,AA\n A "))
+        expect("Base64 图片超过 1 MB 直接拒绝，不截断", {
+            let oversized = String(repeating: "A", count: Base64Image.maxTextBytes + 1)
+            return (try? Base64Image.decode(oversized)) == nil
+        }())
+
+        // 索引色 PNG 是手写的编码器（CoreGraphics 的 indexed 路径渲染出来全黑），
+        // 所以必须验证它产出的是**系统认识的真 PNG**，不能只看字节数变小了就算完。
+        //
+        // 这里不断言"比普通 PNG 小"：小图（120×90）的 PLTE 固定开销约 650 字节，
+        // 而纯渐变图普通 PNG 只要 600 字节出头，索引色反而更大。
+        // 体积优势要到真实尺寸才体现（960×640 的截图：596 KB → 24 KB），
+        // 用一条在小图上不成立的断言去卡它只会得到一个假失败。
+        if let sample = Self.makeGradientImage(width: 120, height: 90) {
+            let indexed = IndexedPNGEncoder.encode(sample, colors: 256)
+            let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            expect("索引色 PNG 签名正确",
+                   indexed.map { Array($0.prefix(8)) == signature } ?? false)
+
+            if let indexed, let decoded = NSImage(data: indexed)?.cgImage(
+                forProposedRect: nil, context: nil, hints: nil
+            ) {
+                expect("索引色 PNG 能被系统解码且尺寸一致",
+                       decoded.width == 120 && decoded.height == 90,
+                       "\(decoded.width)×\(decoded.height)")
+
+                let bytes = [UInt8](indexed)
+                // IHDR：签名 8 + 长度 4 + 类型 4 + 宽 4 + 高 4 + 位深 1 = 25，第 25 字节是颜色类型。
+                expect("索引色 PNG 的颜色类型为 3（调色板）",
+                       bytes.count > 25 && bytes[25] == 3,
+                       bytes.count > 25 ? "\(bytes[25])" : "文件太短")
+                expect("索引色 PNG 含 PLTE 调色板块", Self.hasChunk(bytes, type: "PLTE"))
+            } else {
+                expect("索引色 PNG 能被系统解码且尺寸一致", false, "解码失败")
+                expect("索引色 PNG 的颜色类型为 3（调色板）", false, "解码失败")
+                expect("索引色 PNG 含 PLTE 调色板块", false, "解码失败")
+            }
+        }
+    }
+
     private static func settle(_ seconds: Double = 0.35) async {
         try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
     }
 
+    /// 一段横向渐变：纯色块测不出减色的效果，渐变才压得出体积差。
+    private static func makeGradientImage(width: Int, height: Int) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+
+        for x in 0..<width {
+            let shade = Double(x) / Double(max(width - 1, 1))
+            context.setFillColor(CGColor(red: shade, green: 0.35, blue: 1 - shade, alpha: 1))
+            context.fill(CGRect(x: x, y: 0, width: 1, height: height))
+        }
+        return context.makeImage()
+    }
+
+    /// 按 PNG 的 chunk 结构走一遍，看有没有指定类型的块。
+    private static func hasChunk(_ bytes: [UInt8], type: String) -> Bool {
+        var cursor = 8   // 跳过 8 字节签名
+        while cursor + 12 <= bytes.count {
+            let length = (Int(bytes[cursor]) << 24)
+                | (Int(bytes[cursor + 1]) << 16)
+                | (Int(bytes[cursor + 2]) << 8)
+                | Int(bytes[cursor + 3])
+            guard length >= 0, cursor + 12 + length <= bytes.count else { return false }
+            if String(bytes: bytes[(cursor + 4)..<(cursor + 8)], encoding: .ascii) == type {
+                return true
+            }
+            // 4 长度 + 4 类型 + 数据 + 4 CRC
+            cursor += 12 + length
+        }
+        return false
+    }
     /// 轮询等待条件成立（默认最多 2s）。
     ///
     /// 自检里许多步骤是"发起一个会走动画/异步派发的动作，然后断言结果"。
@@ -1545,6 +2080,61 @@ enum DebugSelfTest {
             let extra = detail()
             print("  ✗ \(name)" + (extra.isEmpty ? "" : "  ← \(extra)"))
         }
+    }
+}
+
+/// PTY 用例的回调结果收集。回调跨线程（PTY 的队列 → 主线程），用锁保护。
+private final class SelfTestPTYState: @unchecked Sendable {
+
+    private let lock = NSLock()
+    private var _bytes = 0
+    private var _exited = false
+
+    func received(_ count: Int) {
+        lock.lock()
+        _bytes += count
+        lock.unlock()
+    }
+
+    var bytes: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _bytes
+    }
+
+    var exited: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _exited
+        }
+        set {
+            lock.lock()
+            _exited = newValue
+            lock.unlock()
+        }
+    }
+}
+
+/// 从本机 `~/.ssh/known_hosts` 里找一条 `[host]:port` 形式的记录，
+/// 用来验证"非 22 端口的真实指纹查得到"。没有这种记录时整条用例跳过。
+private enum SelfTestKnownHostsProbe {
+
+    static func bracketedEntry() -> (host: String, port: Int)? {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".ssh/known_hosts")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") {
+            guard line.hasPrefix("["),
+                  let close = line.firstIndex(of: "]") else { continue }
+            let rest = line[line.index(after: close)...]
+            guard rest.hasPrefix(":"),
+                  let space = rest.firstIndex(of: " "),
+                  let port = Int(rest[rest.index(after: rest.startIndex)..<space]) else { continue }
+            let host = String(line[line.index(after: line.startIndex)..<close])
+            return (host, port)
+        }
+        return nil
     }
 }
 #endif

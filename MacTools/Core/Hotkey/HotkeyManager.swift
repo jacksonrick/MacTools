@@ -18,6 +18,11 @@ final class HotkeyManager {
         case json
         case screenshot
         case selectionTranslate
+        case ssh
+        case codec
+        case crypto
+        case imageTools
+        case colorPicker
 
         var displayName: String {
             switch self {
@@ -27,6 +32,11 @@ final class HotkeyManager {
             case .json: "JSON"
             case .screenshot: "截图"
             case .selectionTranslate: "划词翻译"
+            case .ssh: "SSH"
+            case .codec: "编解码"
+            case .crypto: "加解密"
+            case .imageTools: "图片工具"
+            case .colorPicker: "取色"
             }
         }
 
@@ -40,7 +50,13 @@ final class HotkeyManager {
             case .translation: .translation
             case .calculator: .calculator
             case .json: .json
-            case .screenshot, .selectionTranslate: nil
+            case .ssh: .ssh
+            case .codec: .codec
+            case .crypto: .crypto
+            // 图片工具是窗口型，但 `router.open` 会把它转给 `openToolWindow`，
+            // 所以照样走 targetModule 这条路（与 SSH 一致）。
+            case .imageTools: .imageTools
+            case .screenshot, .selectionTranslate, .colorPicker: nil
             }
         }
 
@@ -54,8 +70,11 @@ final class HotkeyManager {
             case .translation: self = .translation
             case .calculator: self = .calculator
             case .json: self = .json
+            case .codec: self = .codec
+            case .crypto: self = .crypto
             // 快捷应用没有快捷键入口（浮层已无入口，宫格本身就能启动）。
-            case .quickApps, .systemMonitor, .screenshot, .calendar, .weather: return nil
+            case .quickApps, .systemMonitor, .screenshot, .calendar,
+                 .weather, .ssh, .imageTools, .colorPicker: return nil
             }
         }
     }

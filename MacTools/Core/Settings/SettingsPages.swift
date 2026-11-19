@@ -11,6 +11,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case clipboard
     case weather
     case translation
+    case ssh
     case about
 
     var id: String { rawValue }
@@ -19,11 +20,12 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .general: "通用"
         case .island: "灵动岛"
-        case .tools: "工具快捷键"
+        case .tools: "快捷键"
         case .quickApps: "快捷应用"
         case .clipboard: "剪贴板"
         case .weather: "天气"
         case .translation: "翻译"
+        case .ssh: "SSH"
         case .about: "关于"
         }
     }
@@ -37,6 +39,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .clipboard: "doc.on.clipboard"
         case .weather: "cloud.sun"
         case .translation: "character.bubble"
+        case .ssh: "terminal"
         case .about: "info.circle"
         }
     }
@@ -167,6 +170,8 @@ struct SettingsRootView: View {
             WeatherSettingsView(environment: environment)
         case .translation:
             TranslationSettingsView(environment: environment)
+        case .ssh:
+            SSHSettingsView(environment: environment)
         case .about:
             AboutSettingsView()
         }
@@ -296,7 +301,7 @@ struct IslandSettingsView: View {
     var body: some View {
         Form {
             Section("触发") {
-                Toggle("鼠标移到刘海附近时展开", isOn: Binding(
+                Toggle("鼠标移入灵动岛时展开", isOn: Binding(
                     get: { settings.islandHoverEnabled },
                     set: { newValue in
                         settings.islandHoverEnabled = newValue
@@ -304,7 +309,7 @@ struct IslandSettingsView: View {
                     }
                 ))
 
-                Picker("鼠标停留触发时间", selection: Binding(
+                Picker("展开延迟", selection: Binding(
                     get: { settings.islandHoverDelay },
                     set: { newValue in
                         settings.islandHoverDelay = newValue
@@ -312,7 +317,7 @@ struct IslandSettingsView: View {
                     }
                 )) {
                     ForEach(SettingsStore.hoverDelayOptions, id: \.self) { option in
-                        Text(String(format: "%.2f 秒", option)).tag(option)
+                        Text(option == 0 ? "立即" : String(format: "%.2f 秒", option)).tag(option)
                     }
                 }
                 .disabled(!settings.islandHoverEnabled)
@@ -322,7 +327,7 @@ struct IslandSettingsView: View {
                     set: { settings.islandDisableInFullScreen = $0 }
                 ))
 
-                Text("需要在刘海区域停留超过设定时间，且期间没有按住鼠标键。")
+                Text("触发区就是岛体本身：指针进到刘海里就展开，选「立即」时不等。按住鼠标键经过不会触发。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -579,7 +584,10 @@ private struct QuickAppsReorderDrop: DropDelegate {
     }
 }
 
-// MARK: - 工具快捷键
+// MARK: - 快捷键
+
+/// 全局快捷键页。三组按"按下之后发生什么"分：
+/// 浮层（岛里打开）、独立窗口（另开一个常规窗口）、动作（直接执行）。
 struct ToolShortcutSettingsView: View {
     let environment: AppEnvironment
 
@@ -607,6 +615,21 @@ struct ToolShortcutSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            // SSH 是独立窗口（不是浮层），但它同样需要一个全局入口 ——
+            // 以前这一行只在 SSH 设置页里"只读展示"，用户改不了，还得猜该去哪页。
+            Section("独立窗口") {
+                row(
+                    module: .ssh,
+                    action: .ssh,
+                    note: "打开 SSH 窗口（主机 / 终端 / SFTP）"
+                )
+                row(
+                    module: .imageTools,
+                    action: .imageTools,
+                    note: "打开图片工具窗口（格式转换 / Base64 还原）"
+                )
+            }
+
             Section("动作") {
                 row(
                     module: .screenshot,
@@ -614,13 +637,15 @@ struct ToolShortcutSettingsView: View {
                     note: "直接进入选区"
                 )
                 row(
+                    module: .colorPicker,
+                    action: .colorPicker,
+                    note: "全屏取色，单击复制 rgb 值"
+                )
+                row(
                     module: .translation,
                     action: .selectionTranslate,
                     note: "读取选中文本并翻译"
                 )
-                Text("这两项没有浮层，按下即执行。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -1041,6 +1066,131 @@ private struct CredentialCard: View {
             for: engine
         )
         statusText = service.verificationStatus(for: engine).label
+    }
+}
+
+// MARK: - SSH
+
+/// SSH 的设置项刻意只有三组：连接、终端外观、常用目录。
+///
+/// 主机本身（地址 / 端口 / 认证 / 密码）**不在这里** —— 它们是数据不是配置，
+/// 归 SSH 窗口的主机管理页；设置页只放"整个模块共用"的偏好。
+/// 卡片显示哪三台同理，是集合级设置，走 SSH 窗口底部的「卡片」小窗口。
+/// 唤出快捷键也不在这里：它是全局快捷键，统一在「快捷键」页录制。
+/// 关窗即断开会话这类行为没有开关，不占设置项。
+struct SSHSettingsView: View {
+    let environment: AppEnvironment
+
+    private var settings: SettingsStore { environment.settings }
+    private var store: SSHStore { environment.sshStore }
+
+    var body: some View {
+        Form {
+            Section("连接") {
+                Toggle("首次连接自动接受主机指纹", isOn: Binding(
+                    get: { settings.sshAutoAcceptHostKey },
+                    set: { settings.sshAutoAcceptHostKey = $0 }
+                ))
+
+                Text("新主机直接信任并记进 known_hosts，终端里不再问 yes/no，保存的密码也能一次填上。已记录过的指纹照旧严格比对，指纹变了会拒绝连接。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if !settings.sshAutoAcceptHostKey {
+                    Text("关闭后：首次连接要在终端里输入 yes 确认一次，那一次密码也需要手输。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("终端") {
+                LabeledContent("字号") {
+                    Picker("", selection: Binding(
+                        get: { settings.sshFontSize },
+                        set: { settings.sshFontSize = $0 }
+                    )) {
+                        ForEach(SettingsStore.sshFontSizeOptions, id: \.self) { size in
+                            Text(Self.fontLabel(size)).tag(size)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                }
+
+                LabeledContent("滚回行数") {
+                    Picker("", selection: Binding(
+                        get: { settings.sshScrollback },
+                        set: { settings.sshScrollback = $0 }
+                    )) {
+                        ForEach(SettingsStore.sshScrollbackOptions, id: \.self) { lines in
+                            Text(verbatim: "\(lines) 行").tag(lines)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                }
+
+                Text("滚回行数在开新标签时生效。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("常用目录") {
+                ForEach(store.bookmarks, id: \.self) { path in
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                            } label: {
+                                Image(systemName: "folder").font(.system(size: 11))
+                            }
+                            .buttonStyle(.borderless)
+                            .help("在访达中打开")
+
+                            Button {
+                                store.removeBookmark(path: path)
+                            } label: {
+                                Image(systemName: "minus.circle").font(.system(size: 11))
+                            }
+                            .buttonStyle(.borderless)
+                            .help("移出常用")
+                        }
+                    } label: {
+                        Text((path as NSString).abbreviatingWithTildeInPath)
+                            .font(.system(size: 12, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(path)
+                    }
+                }
+
+                if store.bookmarks.isEmpty {
+                    Text("还没有常用目录。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button("添加目录…") { addDirectory() }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private static func fontLabel(_ size: Double) -> String {
+        size == size.rounded() ? "\(Int(size)) pt" : String(format: "%.1f pt", size)
+    }
+
+    private func addDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "添加"
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            store.addBookmark(path: url.path)
+        }
     }
 }
 

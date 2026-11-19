@@ -119,6 +119,52 @@ final class AppDatabase: Sendable {
             try db.execute(sql: "CREATE INDEX idx_kv_updatedAt ON kv(updatedAt DESC)")
         }
 
+        migrator.registerMigration("v3.ssh") { db in
+            try db.execute(sql: """
+                CREATE TABLE ssh_groups (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    sortIndex INTEGER NOT NULL
+                )
+                """)
+            try db.execute(sql: """
+                CREATE TABLE ssh_hosts (
+                    id TEXT PRIMARY KEY,
+                    groupID TEXT,
+                    name TEXT NOT NULL,
+                    host TEXT NOT NULL,
+                    port INTEGER NOT NULL DEFAULT 22,
+                    username TEXT NOT NULL,
+                    authKind TEXT NOT NULL,
+                    identityPath TEXT,
+                    password TEXT,
+                    remark TEXT,
+                    quickIndex INTEGER,
+                    lastConnectedAt DATETIME,
+                    sortIndex INTEGER NOT NULL
+                )
+                """)
+            try db.execute(sql: "CREATE INDEX idx_ssh_hosts_group ON ssh_hosts(groupID, sortIndex)")
+            // 一格只能有一台：局部唯一索引把"两个主机抢同一个卡位"挡在数据库层。
+            try db.execute(sql: """
+                CREATE UNIQUE INDEX idx_ssh_hosts_quick ON ssh_hosts(quickIndex)
+                WHERE quickIndex IS NOT NULL
+                """)
+            try db.execute(sql: """
+                CREATE TABLE ssh_bookmarks (
+                    id TEXT PRIMARY KEY,
+                    path TEXT NOT NULL,
+                    sortIndex INTEGER NOT NULL
+                )
+                """)
+        }
+
+        migrator.registerMigration("v4.sshDefaultPath") { db in
+            // 主机的「SFTP 默认目录」。单独加一列而不是塞进 remark：
+            // 这是连接参数，要能原样回填到表单里，混进备注就再也拆不出来了。
+            try db.execute(sql: "ALTER TABLE ssh_hosts ADD COLUMN defaultRemotePath TEXT")
+        }
+
         try migrator.migrate(queue)
     }
 

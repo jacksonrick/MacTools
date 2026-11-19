@@ -81,8 +81,13 @@ class KeyboardHUDPanel: NSPanel {
     }
 
     func positionOnActiveScreen() {
+        // 入场动画期间不能同步改 frame：那会把展开动画一步顶到终点。
+        guard !isPerformingEntranceAnimation else { return }
         PanelPositioner.apply(to: self, anchor: anchor)
     }
+
+    /// 子类在"窗口正在做展开动画"时返回 true。
+    var isPerformingEntranceAnimation: Bool { false }
 
     func focusKeyField() {
         guard let field = router?.keyField else { return }

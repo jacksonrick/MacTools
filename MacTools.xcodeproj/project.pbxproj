@@ -9,6 +9,13 @@
 /* Begin PBXBuildFile section */
 		AA00000000000000000080 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000091 /* GRDB */; };
 		AA00000000000000000081 /* SoulverCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000093 /* SoulverCore */; };
+		AA00000000000000000082 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000094 /* SwiftTerm */; };
+		AA00000000000000000083 /* Citadel in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000096 /* Citadel */; };
+		AA00000000000000000084 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000098 /* NIOCore */; };
+		AA00000000000000000085 /* Crypto in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000009A /* Crypto */; };
+		AA00000000000000000086 /* _CryptoExtras in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000009C /* _CryptoExtras */; };
+		AA00000000000000000087 /* Collections in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000009E /* Collections */; };
+		AA00000000000000000088 /* Atomics in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000009F /* Atomics */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -30,6 +37,13 @@
 			files = (
 				AA00000000000000000080 /* GRDB in Frameworks */,
 				AA00000000000000000081 /* SoulverCore in Frameworks */,
+				AA00000000000000000082 /* SwiftTerm in Frameworks */,
+				AA00000000000000000083 /* Citadel in Frameworks */,
+				AA00000000000000000084 /* NIOCore in Frameworks */,
+				AA00000000000000000085 /* Crypto in Frameworks */,
+				AA00000000000000000086 /* _CryptoExtras in Frameworks */,
+				AA00000000000000000087 /* Collections in Frameworks */,
+				AA00000000000000000088 /* Atomics in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -74,6 +88,13 @@
 			packageProductDependencies = (
 				AA00000000000000000091 /* GRDB */,
 				AA00000000000000000093 /* SoulverCore */,
+				AA00000000000000000094 /* SwiftTerm */,
+				AA00000000000000000096 /* Citadel */,
+				AA00000000000000000098 /* NIOCore */,
+				AA0000000000000000009A /* Crypto */,
+				AA0000000000000000009C /* _CryptoExtras */,
+				AA0000000000000000009E /* Collections */,
+				AA0000000000000000009F /* Atomics */,
 			);
 			productName = MacTools;
 			productReference = AA00000000000000000010 /* MacTools.app */;
@@ -107,6 +128,12 @@
 			packageReferences = (
 				AA00000000000000000090 /* XCRemoteSwiftPackageReference "GRDB.swift" */,
 				AA00000000000000000092 /* XCRemoteSwiftPackageReference "SoulverCore" */,
+				AA00000000000000000095 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
+				AA00000000000000000097 /* XCRemoteSwiftPackageReference "Citadel" */,
+				AA00000000000000000099 /* XCRemoteSwiftPackageReference "swift-nio" */,
+				AA0000000000000000009B /* XCRemoteSwiftPackageReference "swift-crypto" */,
+				AA0000000000000000009D /* XCRemoteSwiftPackageReference "swift-collections" */,
+				AA000000000000000000A0 /* XCRemoteSwiftPackageReference "swift-atomics" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = AA00000000000000000003 /* Products */;
@@ -225,6 +252,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+				OTHER_SWIFT_FLAGS = "-Xfrontend -disable-sandbox";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mactools.MacTools;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = NO;
@@ -257,6 +285,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+				OTHER_SWIFT_FLAGS = "-Xfrontend -disable-sandbox";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mactools.MacTools;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = NO;
@@ -305,6 +334,54 @@
 				minimumVersion = 2.0.0;
 			};
 		};
+		AA00000000000000000095 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.10.1;
+			};
+		};
+		AA00000000000000000097 /* XCRemoteSwiftPackageReference "Citadel" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/orlandos-nl/Citadel.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.12.1;
+			};
+		};
+		AA00000000000000000099 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.80.0;
+			};
+		};
+		AA0000000000000000009B /* XCRemoteSwiftPackageReference "swift-crypto" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-crypto.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 3.12.3;
+			};
+		};
+		AA0000000000000000009D /* XCRemoteSwiftPackageReference "swift-collections" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-collections.git";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 1.2.1;
+			};
+		};
+		AA000000000000000000A0 /* XCRemoteSwiftPackageReference "swift-atomics" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-atomics.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.1.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -317,6 +394,41 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AA00000000000000000092 /* XCRemoteSwiftPackageReference "SoulverCore" */;
 			productName = SoulverCore;
+		};
+		AA00000000000000000094 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00000000000000000095 /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
+		};
+		AA00000000000000000096 /* Citadel */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00000000000000000097 /* XCRemoteSwiftPackageReference "Citadel" */;
+			productName = Citadel;
+		};
+		AA00000000000000000098 /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00000000000000000099 /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
+		};
+		AA0000000000000000009A /* Crypto */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0000000000000000009B /* XCRemoteSwiftPackageReference "swift-crypto" */;
+			productName = Crypto;
+		};
+		AA0000000000000000009C /* _CryptoExtras */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0000000000000000009B /* XCRemoteSwiftPackageReference "swift-crypto" */;
+			productName = _CryptoExtras;
+		};
+		AA0000000000000000009E /* Collections */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0000000000000000009D /* XCRemoteSwiftPackageReference "swift-collections" */;
+			productName = Collections;
+		};
+		AA0000000000000000009F /* Atomics */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA000000000000000000A0 /* XCRemoteSwiftPackageReference "swift-atomics" */;
+			productName = Atomics;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

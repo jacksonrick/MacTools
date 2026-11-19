@@ -20,6 +20,33 @@ enum ClipUpsertOutcome: Sendable {
     case skippedTooLong
 }
 
+/// 「顺带淘汰」的节流闸门：60s 内只放行一次。
+///
+/// 淘汰是一条全表 `DELETE … NOT IN (SELECT … LIMIT n)`，500 条实测 1.5ms
+/// （见自检）。复制是高频动作，每次 upsert 都跑一遍等于给每个写事务外加一次
+/// 全表扫描，WAL 也因此更频繁地被逼着 checkpoint。
+///
+/// 真正的上限不靠这里保证：`enforceLimit()`（启动、下调上限、清空）是立即执行的，
+/// 这个闸门只负责"平时慢慢收口"。
+final class EvictionGate: @unchecked Sendable {
+
+    private let lock = NSLock()
+    private var last: Date = .distantPast
+    private let interval: TimeInterval
+
+    init(interval: TimeInterval = 60) {
+        self.interval = interval
+    }
+
+    /// 距上次放行已满一个间隔就返回 true 并重新计时。
+    func consumeIfDue(now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard now.timeIntervalSince(last) >= interval else { return false }
+        last = now
+        return true
+    }
+}
+
 /// 存储上限的可变快照（设置变更时由主线程更新，后台读取）。
 final class ClipboardLimits: @unchecked Sendable {
     private let lock = NSLock()
@@ -54,6 +81,16 @@ final class ClipboardStore: Sendable {
 
     let limits: ClipboardLimits
     private let dbQueue: DatabaseQueue
+    /// 顺带淘汰的节流闸门（见 `EvictionGate`）。
+    private let evictionGate = EvictionGate()
+
+    /// 两次顺带淘汰之间允许多存的条数（软上限 = `maxClips + evictSlack`）。
+    ///
+    /// 上限按比例走：上限 500 时允许短暂多存 62 条（12%），上限 20 时只多存 8 条 ——
+    /// 否则小上限下会攒出一倍的内存库。真正的硬上限由 `enforceLimit()` 保证。
+    static func evictSlack(for maxClips: Int) -> Int {
+        max(8, maxClips / 8)
+    }
 
     init(database: AppDatabase, limits: ClipboardLimits) {
         self.limits = limits
@@ -83,6 +120,7 @@ final class ClipboardStore: Sendable {
         return try await dbQueue.write { db in
             let existing = try Clip.filter(Column("contentHash") == hash).fetchOne(db)
             if existing != nil {
+                // 重复内容只更新时间戳 / 次数，不新增行，所以不可能超限 —— 淘汰可以整个跳过。
                 try db.execute(
                     sql: "UPDATE clips SET lastSeenAt = ?, pasteCount = pasteCount + 1 WHERE contentHash = ?",
                     arguments: [now, hash]
@@ -98,8 +136,17 @@ final class ClipboardStore: Sendable {
                     isPinned: false
                 )
                 try clip.insert(db)
+                // 顺带淘汰 60s 才跑一次（见 `EvictionGate`）；闸门没开的这段时间里
+                // 万一条数已经明显超出，就用一次 count 兜住 —— 这条 count 走 B-tree
+                // 不排序，比 `DELETE … NOT IN (SELECT …)` 便宜两个数量级。
+                var shouldEvict = evictionGate.consumeIfDue(now: now)
+                if !shouldEvict {
+                    shouldEvict = try Clip.fetchCount(db) > maxClips + Self.evictSlack(for: maxClips)
+                }
+                if shouldEvict {
+                    try Self.evict(db, limit: maxClips)
+                }
             }
-            try Self.evict(db, limit: maxClips)
             return existing == nil ? .stored : .duplicate
         }
     }
