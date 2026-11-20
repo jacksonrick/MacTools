@@ -257,7 +257,7 @@ final class ImageToolsController {
                 + "\(decoded.formatName) · \(Self.sizeText(decoded.byteCount))"
         }
 
-        guard let source else { return "拖入图片，或点虚线框选择文件" }
+        guard let source else { return "拖入图片，或点击选择文件" }
         if let conversionError { return conversionError }
         guard let bytes = outputByteCount else {
             return isConverting ? "正在转换…" : source.fileName
