@@ -74,7 +74,6 @@ final class HUDRouter {
     var clipboardQuery: String = ""
     var calcExpression: String = ""
     var translationSource: String = ""
-    var jsonSource: String = ""
     var quickAppsQuery: String = ""
 
     private(set) var statusMessage: String?
@@ -128,13 +127,12 @@ final class HUDRouter {
         case .module(.clipboard): clipboardQuery
         case .module(.calculator): calcExpression
         case .module(.translation): translationSource
-        case .module(.json): jsonSource
         case .module(.quickApps): quickAppsQuery
         // 其余工具没有顶部输入条：输入区在自己的卡片里（编解码 / 加解密），
-        // 或者根本没有浮层（截图 / 组件 / 窗口 / 取色）。
+        // 或者根本没有浮层（截图 / 组件 / 窗口 / 取色 / JSON）。
         case .module(.screenshot), .module(.calendar), .module(.systemMonitor),
-             .module(.weather), .module(.ssh), .module(.codec), .module(.crypto),
-             .module(.imageTools), .module(.colorPicker): ""
+             .module(.weather), .module(.ssh), .module(.json), .module(.codec),
+             .module(.crypto), .module(.imageTools), .module(.colorPicker): ""
         }
     }
 
@@ -156,12 +154,10 @@ final class HUDRouter {
             calcExpression = value
         case .translation:
             translationSource = value
-        case .json:
-            jsonSource = value
         case .quickApps:
             quickAppsQuery = value
         case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
-             .codec, .crypto, .imageTools, .colorPicker:
+             .json, .codec, .crypto, .imageTools, .colorPicker:
             return
         }
         controllers[module]?.didChangeText(value, router: self)
@@ -401,12 +397,10 @@ final class HUDRouter {
             calcExpression = seed ?? ""
         case .translation:
             translationSource = seed ?? ""
-        case .json:
-            jsonSource = seed ?? ""
         case .quickApps:
             quickAppsQuery = ""
         case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
-             .codec, .crypto, .imageTools, .colorPicker:
+             .json, .codec, .crypto, .imageTools, .colorPicker:
             break
         }
         textToken += 1

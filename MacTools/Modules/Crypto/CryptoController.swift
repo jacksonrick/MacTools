@@ -4,16 +4,18 @@ import Observation
 
 /// 加解密：三页（摘要 / AES / RSA）。
 ///
+/// **窗口型**（与 JSON / 编解码同一套外壳）。RSA 要同时摊开密钥、明文与结果，
+/// AES 的密钥 / IV 也要对着看，浮层那 430pt 的卡片一直挤。
+///
 /// 安全相关的界面决策（不要被"优化"掉）：
-/// - **密钥不落盘**：只在内存里，关闭即清空。不写 `SettingsStore`、不写数据库。
+/// - **密钥不落盘**：只在内存里，**关窗即清空**（编解码关窗保留内容，这里刻意不保留）。
+///   不写 `SettingsStore`、不写数据库。
 /// - **不做"密码 → 密钥"的隐式派生**：看起来贴心，实际会让人误以为随手一个密码就安全。
 /// - **IV 必须显式给**，另配随机生成按钮：CBC 用复用 IV 就等于把明文结构暴露出去。
 /// - **RSA 超长明确报错，不静默截断**：截断出来的密文解不回原文，比报错难查一百倍。
 @Observable
 @MainActor
-final class CryptoController: ModuleControlling {
-
-    let moduleID: ModuleID = .crypto
+final class CryptoController {
 
     enum Tab: String, CaseIterable, Identifiable {
         case hash
@@ -100,7 +102,7 @@ final class CryptoController: ModuleControlling {
         case .hash:
             if let hashError { return hashError }
             if let toast { return toast }
-            guard hashes != nil else { return "输入原文后四行同时算出" }
+            guard hashes != nil else { return "输入原文后结算结果" }
             return "本地计算"
         case .aes:
             if let aesError { return aesError }
@@ -135,14 +137,23 @@ final class CryptoController: ModuleControlling {
     ///
     /// 页签上的 `⌘1/2/3` 已经把切换摆明了，这里不再重复；单块上限已由状态行给出，
     /// 也不再写第二遍（同一句话出现两次，第二次就只是噪音）。
+    ///
+    /// 不再写 `⇧↩ 换行`：窗口里的编辑器本来就收回车，写出来只会让人以为另有玄机。
     var hintText: String {
         switch tab {
         case .hash:
-            "⇧↩ 换行 · ⌘⇧C 复制 SHA-256"
-        case .aes:
-            "⇧↩ 换行 · ⌘⇧C 复制"
-        case .rsa:
-            "⇧↩ 换行 · ⌘⇧C 复制"
+            "⌘1–3 切换 · ⌘⇧C 复制 SHA-256"
+        case .aes, .rsa:
+            "⌘1–3 切换 · ⌘⇧C 复制"
+        }
+    }
+
+    /// 当前页有没有可复制的结果（工具栏那颗按钮用）。
+    var canCopy: Bool {
+        switch tab {
+        case .hash: hashes != nil
+        case .aes: !aesResult.isEmpty
+        case .rsa: !rsaResult.isEmpty
         }
     }
 
@@ -165,21 +176,10 @@ final class CryptoController: ModuleControlling {
         return RSAEngine.maxPlaintextBytes(publicPEM: rsaPublicPEM, padding: rsaPadding)
     }
 
-    // MARK: - ModuleControlling
+    // MARK: - 窗口内按键
 
-    func didEnter(router: HUDRouter) {
-        tab = .hash
-        clearEverything()
-    }
-
-    func didLeave(router: HUDRouter) {
-        // 密钥与明文都不留在内存里
-        clearEverything()
-        toastTask?.cancel()
-        toast = nil
-    }
-
-    func handle(_ key: HUDKey, router: HUDRouter) -> Bool {
+    /// 由 `CryptoWindowController` 的局部监视器转发进来。
+    func handle(_ key: HUDKey) -> Bool {
         switch key {
         case .command(let character):
             switch character {
@@ -197,6 +197,17 @@ final class CryptoController: ModuleControlling {
         default:
             return false
         }
+    }
+
+    /// 关窗时调用：密钥、明文、中间结果一个都不留在内存里。
+    ///
+    /// 页签也回到「摘要」：下次开窗看到的是一张干净的白纸，
+    /// 而不是上次那页填了一半的 AES 表单（密钥已清空，却像是还能接着用）。
+    func clearSensitiveContent() {
+        tab = .hash
+        clearEverything()
+        toastTask?.cancel()
+        toast = nil
     }
 
     // MARK: - 动作

@@ -1,183 +1,244 @@
+import AppKit
 import Foundation
 import Observation
 
-/// JSON 格式化：输入原文 → 回车格式化 → 看结果（可折叠 / 可编辑）。
+/// JSON 工作台的状态机：**左边原文、右边结果**，窗口型，用完不销毁。
 ///
-/// 折叠按块进行：点行号栏上 `{` / `[` 那一行的三角，只收起这一个对象或数组。
-/// 刻意不做「全部折叠」——真要看全貌就该压缩（⌘M），而不是把所有块一起藏掉。
+/// 与旧的浮层版相比，三处刻意的改变：
+/// 1. 输入从「顶部单行输入框」变成自己的 `source`，不再借 `HUDRouter` 的文本通道；
+/// 2. 右侧输出多了两种：Java / Python 代码，所以「结果」不再只有格式化一种形态；
+/// 3. 输出只读。既然左边就是可编辑的原文，再去右边改一遍只会让两边不一致
+///    ——旧版的 `beginEditing` / `commitEdit` 那套因此整体删掉。
 ///
-/// 也不做历史：这类内容多半是一次性的（粘贴一段接口返回、日志里抠出来的对象），
-/// 留着既占地方又可能把敏感字段长期落盘。离开功能即清空。
+/// 自动刷新只在**解析成功**时替换右栏；解析失败时保留上一次的结果并在状态行说明
+/// （打字过程中半截 JSON 会一直不合法，边打边把右栏清空只会闪）。
 @Observable
 @MainActor
-final class JSONController: ModuleControlling {
+final class JSONController {
 
-    let moduleID: ModuleID = .json
+    enum OutputKind: String, CaseIterable, Identifiable, Sendable {
+        case pretty
+        case minified
+        case java
+        case python
 
-    enum Phase: Equatable {
-        /// 顶部输入框里是待处理的原始文本
-        case input
-        /// 卡片里是格式化结果
-        case result
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .pretty: "格式化"
+            case .minified: "压缩"
+            case .java: "Java"
+            case .python: "Python"
+            }
+        }
+
+        /// 只有格式化结果能按块折叠；压缩是一行、生成的是代码。
+        var isFoldable: Bool { self == .pretty }
+
+        /// 生成代码时才有「根类型名」。
+        var needsTypeName: Bool { self == .java || self == .python }
     }
 
-    private(set) var phase: Phase = .input
-    /// 完整（未折叠）的格式化结果，也是复制 / 压缩的输入。
-    private(set) var formatted: String = ""
+    // MARK: - 输入
+
+    private(set) var source: String = ""
+    private(set) var outputKind: OutputKind = .pretty
+    /// 生成代码用的根类型名。
+    var rootName: String = "Root" {
+        didSet {
+            guard rootName != oldValue, outputKind.needsTypeName else { return }
+            refresh()
+        }
+    }
+    /// Java 是否生成 getter / setter。
+    var javaGetters: Bool = true {
+        didSet {
+            guard javaGetters != oldValue, outputKind == .java else { return }
+            refresh()
+        }
+    }
+    /// 边输边出。关掉后只在按格式化 / 切类型时算。
+    var autoRefresh: Bool = true {
+        didSet {
+            guard autoRefresh, autoRefresh != oldValue, !source.isEmpty else { return }
+            refresh()
+        }
+    }
+
+    // MARK: - 输出
+
+    private(set) var output: String = ""
+    /// 上一次解析的错误。非 nil 时右栏仍是「上一份合法结果」。
     private(set) var errorMessage: String?
+    private(set) var stats: JSONNodeStats?
+    /// 当前结果是不是上一份（原文已经改坏 / 还没算）。
+    private(set) var isStale = false
+    private(set) var toast: String?
+
     /// 已折叠的块，按块首的原文行号记。
     private(set) var collapsedStarts: Set<Int> = []
-    /// 结果区是否处于编辑态（编辑时强制展开，避免折叠与光标互相打架）。
-    private(set) var isEditing = false
-    /// 复制的临时回执，2 秒后自动消失。
-    private(set) var toast: String?
-    /// 可折叠块：内容一变就重算，版式与折叠判定共用。
     private(set) var foldBlocks: [JSONFormatter.FoldBlock] = []
-    /// 当前折叠版式。缓存而不是每次渲染重算——SwiftUI 的 body 会反复求值。
     private(set) var layout: JSONFormatter.FoldLayout = .empty
 
+    private var refreshTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
 
-    // MARK: - 派生状态
+    // MARK: - 派生
 
-    /// 卡片里实际渲染的文本：折叠后把块内行替换成一行 `…`。
     var displayText: String { layout.text }
-
-    /// 显示行索引 → 是否已折叠，交给行号栏画三角。
     var foldStates: [Int: Bool] { layout.foldStates }
-
-    /// 折叠隐藏掉的行数（由版式统计，嵌套块不会重复计数）。
     var hiddenLineCount: Int { layout.hiddenLineCount }
+    var canCopy: Bool { !output.isEmpty }
 
-    var canFormat: Bool { !formatted.isEmpty || phase == .input }
-
-    // MARK: - ModuleControlling
-
-    func didEnter(router: HUDRouter) {
-        // 每次进入都是干净起点
-        phase = .input
-        errorMessage = nil
-        toast = nil
-        clearResult()
+    var sourceSummary: String {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "尚未输入" }
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).count
+        return "\(source.count) 字符 · \(lines) 行"
     }
 
-    func didLeave(router: HUDRouter) {
-        // 关闭即清空（无历史）
-        phase = .input
-        errorMessage = nil
-        toast = nil
-        clearResult()
-        toastTask?.cancel()
-    }
-
-    func didChangeText(_ text: String, router: HUDRouter) {
-        // 顶部输入框又动了：回到「待格式化」，结果作废
-        if phase == .result {
-            phase = .input
-            clearResult()
+    var outputSummary: String {
+        if let stats, let summary = stats.summary {
+            return summary
         }
-        errorMessage = nil
+        guard !output.isEmpty else { return "" }
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false).count
+        return "\(lines) 行"
     }
 
-    func handle(_ key: HUDKey, router: HUDRouter) -> Bool {
-        switch key {
-        case .enter:
-            if isEditing {
-                // 编辑态回车 = 提交编辑，重新按当前内容解析
-                commitEdit()
-                return true
-            }
-            format(router: router)
-            return true
+    /// 状态行文案：错误优先，其次临时回执，最后是当前状态。
+    var statusText: String {
+        if let errorMessage { return errorMessage }
+        if let toast { return toast }
+        if isStale { return "原文已改动，右栏是上一次的结果" }
+        guard !output.isEmpty else { return "等待输入" }
+        return "\(outputKind.title)完成 · \(output.count) 字符"
+    }
 
-        case .escape:
-            if isEditing {
-                isEditing = false
-                return true
-            }
-            return false
+    var statusIsError: Bool { errorMessage != nil }
 
-        case .command(let character):
-            switch character {
-            case "f":
-                format(router: router)
-                return true
-            case "m":
-                minify(router: router)
-                return true
-            case "c":
-                copyToPasteboard()
-                return true
-            default:
-                return false
-            }
+    // MARK: - 输入
 
-        default:
-            return false
+    /// 编辑器回写。所有改动都从这里进，保证「改了就重算」只有一条路径。
+    func updateSource(_ text: String) {
+        guard text != source else { return }
+        source = text
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            refreshTask?.cancel()
+            clearOutput()
+            return
+        }
+        scheduleRefresh()
+    }
+
+    func setOutputKind(_ kind: OutputKind) {
+        guard kind != outputKind else { return }
+        outputKind = kind
+        collapsedStarts = []
+        // 切形态是明确动作，不等防抖。
+        if !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            refresh()
         }
     }
 
     // MARK: - 动作
 
-    /// 回车 / ⌘F：格式化顶部输入框里的原文。
-    func format(router: HUDRouter) {
-        let raw = router.jsonSource
-        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    /// 立即重算。`silent` 用于自动刷新：失败时不弹「先输入」这类空输入的提示。
+    func refresh() {
+        refreshTask?.cancel()
+        let raw = source
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clearOutput()
             errorMessage = "先输入或粘贴一段 JSON"
             return
         }
+
         do {
             let normalized = JSONFormatter.unescapeIfNeeded(raw)
-            let pretty = try JSONFormatter.pretty(normalized)
-            applyResult(pretty)
-            // 刻意不把结果写回顶部输入框：那是单行控件，塞进去只会变成一长条；
-            // 而且回写会触发 didChangeText，把自己刚设好的结果又清掉。
+            let node = try JSONCodeGenerator.parse(normalized)
+            stats = JSONCodeGenerator.stats(node)
+
+            switch outputKind {
+            case .pretty:
+                output = try JSONFormatter.pretty(normalized)
+            case .minified:
+                output = try JSONFormatter.minify(normalized)
+            case .java:
+                output = JSONCodeGenerator.java(node, rootName: rootName, getters: javaGetters)
+            case .python:
+                output = JSONCodeGenerator.python(node, rootName: rootName)
+            }
+            errorMessage = nil
+            isStale = false
+            collapsedStarts = []
+            rebuildLayout()
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? "格式化失败"
+            // 解析失败：右栏保留上一份结果（`isStale` 让状态行说清楚），不要把它清空。
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "解析失败"
+            isStale = !output.isEmpty
         }
     }
 
-    /// ⌘M：压成单行。作用于当前结果（没结果时先格式化）。
-    func minify(router: HUDRouter) {
-        let source: String
-        if phase == .result, !formatted.isEmpty {
-            source = formatted
-        } else {
-            source = router.jsonSource
-        }
-        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            errorMessage = "先输入或粘贴一段 JSON"
+    /// 手动「格式化」按钮：即便自动刷新关着也立刻算一次。
+    func formatNow() {
+        refresh()
+    }
+
+    /// 去除转义。原地改左侧原文，再重算。
+    func unescapeInPlace() {
+        let next = JSONFormatter.unescapeForced(source)
+        guard next != source else {
+            showToast("没有可去除的转义")
             return
         }
-        do {
-            let normalized = JSONFormatter.unescapeIfNeeded(source)
-            let compact = try JSONFormatter.minify(normalized)
-            applyResult(compact)
-        } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? "压缩失败"
-        }
+        source = next
+        refresh()
+        showToast("已去除转义")
     }
 
-    func copyToPasteboard() {
-        guard !formatted.isEmpty else {
+    func pasteSource() {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+            showToast("剪贴板里没有文本")
+            return
+        }
+        source = text
+        refresh()
+    }
+
+    func clearSource() {
+        refreshTask?.cancel()
+        source = ""
+        errorMessage = nil
+        clearOutput()
+    }
+
+    func copyOutput() {
+        guard !output.isEmpty else {
             errorMessage = "还没有可复制的结果"
             return
         }
-        PasteService.copy(formatted)
-        showToast("已复制")
+        PasteService.copy(output)
+        showToast("已复制 \(output.count) 字符")
+    }
+
+    func loadSample() {
+        source = Self.sample
+        refresh()
     }
 
     // MARK: - 折叠
 
     /// 行号栏点了一下：`line` 是显示行索引，映射回原文行再看它是不是块首。
     func toggleFold(atDisplayLine line: Int) {
-        guard !isEditing, layout.rawLines.indices.contains(line) else { return }
+        guard layout.rawLines.indices.contains(line) else { return }
         toggleFold(rawLine: layout.rawLines[line])
     }
 
-    /// 切换块首所在块的折叠状态。非块首行（比如某个字段、某个 `}`）直接忽略。
     func toggleFold(rawLine: Int) {
-        guard !isEditing, foldBlocks.contains(where: { $0.startLine == rawLine }) else { return }
+        guard outputKind.isFoldable,
+              foldBlocks.contains(where: { $0.startLine == rawLine }) else { return }
         if collapsedStarts.contains(rawLine) {
             collapsedStarts.remove(rawLine)
         } else {
@@ -186,60 +247,34 @@ final class JSONController: ModuleControlling {
         rebuildLayout()
     }
 
-    // MARK: - 编辑
-
-    func beginEditing() {
-        guard phase == .result, !formatted.isEmpty else { return }
-        // 编辑前先展开：折叠态下光标会在被隐藏的行里「消失」
-        collapsedStarts = []
-        isEditing = true
-        rebuildLayout()
-    }
-
-    /// 结果区编辑后的文本回写。空内容视为放弃编辑。
-    func updateEditedText(_ text: String) {
-        guard isEditing else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        formatted = text
-        // 编辑态下 displayText 必须与 textView 内容严格一致，否则会互相覆盖
-        rebuildLayout()
-    }
-
-    func commitEdit() {
-        guard isEditing else { return }
-        isEditing = false
-        // 编辑后内容未必还是合法 JSON：不拦截，只把「是否合法」体现在状态行
-        if JSONFormatter.isValid(formatted) {
-            errorMessage = nil
-        } else {
-            errorMessage = "当前内容不是合法 JSON（仍可复制）"
-        }
-        rebuildLayout()
-    }
-
     // MARK: - 内部
 
-    private func applyResult(_ text: String) {
-        formatted = text
-        phase = .result
-        errorMessage = nil
-        collapsedStarts = []
-        isEditing = false
-        rebuildLayout()
-    }
-
-    private func clearResult() {
-        formatted = ""
-        collapsedStarts = []
-        foldBlocks = []
-        layout = .empty
-        isEditing = false
+    private func scheduleRefresh() {
+        guard autoRefresh else {
+            // 自动刷新关着：只标记「已经不是这一份了」，等用户按格式化。
+            isStale = !output.isEmpty
+            return
+        }
+        refreshTask?.cancel()
+        refreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled else { return }
+            self?.refresh()
+        }
     }
 
     private func rebuildLayout() {
-        foldBlocks = JSONFormatter.foldBlocks(formatted)
-        layout = JSONFormatter.layout(formatted, blocks: foldBlocks, collapsedStarts: collapsedStarts)
+        foldBlocks = outputKind.isFoldable ? JSONFormatter.foldBlocks(output) : []
+        layout = JSONFormatter.layout(output, blocks: foldBlocks, collapsedStarts: collapsedStarts)
+    }
+
+    private func clearOutput() {
+        output = ""
+        stats = nil
+        isStale = false
+        collapsedStarts = []
+        foldBlocks = []
+        layout = .empty
     }
 
     private func showToast(_ message: String) {
@@ -251,4 +286,22 @@ final class JSONController: ModuleControlling {
             self?.toast = nil
         }
     }
+
+    /// 空态那颗「载入示例」用的：覆盖对象 / 数组 / 数字 / 布尔 / null 五种类型，
+    /// 生成的 Java / Python 里能看到嵌套类、List 与可选字段。
+    static let sample = """
+    {
+      "id": 1024,
+      "name": "MacTools",
+      "rating": 4.8,
+      "active": true,
+      "note": null,
+      "tags": ["macos", "swift"],
+      "owner": { "id": 7, "login": "admin", "verified": true },
+      "items": [
+        { "sku": "A-1", "price": 19.9, "qty": 2 },
+        { "sku": "B-2", "price": 5.0, "qty": 10 }
+      ]
+    }
+    """
 }

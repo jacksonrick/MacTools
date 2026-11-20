@@ -79,6 +79,23 @@ enum JSONFormatter {
         return text
     }
 
+    /// 「去除转义」按钮：用户明确要求，所以不判断结果是否还合法，按字面还原。
+    ///
+    /// 与 `unescapeIfNeeded` 的分工：那个是格式化前的顺手清理，**只有还原后确实能解析**
+    /// 才动手（否则正常 JSON 里的 `\n` 会被误伤）；这个按用户意图执行，
+    /// 哪怕还原完不是合法 JSON 也照做——比如只是想读日志里被转义的一段文本。
+    static func unescapeForced(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("\\") else { return text }
+        // 整段是一个 JSON 字符串字面量（`"{\"a\":1}"`）：先剥掉外层引号，还原出来才是 JSON。
+        if trimmed.count >= 2, trimmed.hasPrefix("\""), trimmed.hasSuffix("\"") {
+            let inner = String(trimmed.dropFirst().dropLast())
+            let unescaped = unescape(inner)
+            if isValid(unescaped) { return unescaped }
+        }
+        return unescape(trimmed)
+    }
+
     /// 逐字符还原转义序列。无法识别的序列原样保留，不猜测。
     static func unescape(_ text: String) -> String {
         let scalars = Array(text.unicodeScalars)

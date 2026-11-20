@@ -4,18 +4,18 @@ import Observation
 
 /// 编解码：四页（URL / Base64 / Unicode / JWT），输入即转换。
 ///
+/// **窗口型**（与 JSON 工作台同一套外壳）。改成窗口的理由：JWT 的 header / payload
+/// 要摊开对照，URL 编码常常要贴着浏览器回贴，浮层「失焦即收」会在切窗口的那一下
+/// 把刚编好的串收走。窗口关掉实例留着、内容也留着（只在内存，不落盘）。
+///
 /// 三个刻意的决定：
 /// 1. **不做执行按钮**。本地运算微秒级，边打边看比按回车快。
 /// 2. **不自动猜方向**。`abc` 既是合法 Base64 也是合法文本，猜错比不猜更烦。
-///    方向是显式两态，`⌘R` 反转，`↩` 也反转（回车在这里没有"提交"语义）。
-/// 3. **页签之间各存各的输入**：来回切不丢，这是四页共用一张卡片的代价里最该付的那笔。
-///
-/// 内容不落盘：关闭即清空，与 JSON 同一策略。
+///    方向是显式两态，`⌘R` 反转。
+/// 3. **页签之间各存各的输入**：来回切不丢，这是四页共用一张工作台的代价里最该付的那笔。
 @Observable
 @MainActor
-final class CodecController: ModuleControlling {
-
-    let moduleID: ModuleID = .codec
+final class CodecController {
 
     enum Tab: String, CaseIterable, Identifiable {
         case url
@@ -147,7 +147,8 @@ final class CodecController: ModuleControlling {
     /// 页脚常驻提示。
     ///
     /// 只放**从界面上看不出来**的按键：页签角标已经把 ⌘1–4 摆在明面上了，
-    /// 这里再写一遍会把状态那半行挤掉。`↩` 与 `⌘R` 是同一个动作，也只留一个。
+    /// 这里再写一遍会把状态那半行挤掉。回车不再兼作反转 —— 窗口里的多行编辑器
+    /// 要正常换行，反转只留 `⌘R` 一条路。
     var hintText: String {
         if tab == .jwt {
             return "⌘⇧C 复制 payload · ⌘1–4 切换"
@@ -155,28 +156,12 @@ final class CodecController: ModuleControlling {
         return "⌘R 反转 · ⌘⇧C 复制 · ⌘1–4 切换"
     }
 
-    // MARK: - ModuleControlling
+    // MARK: - 窗口内按键
 
-    func didEnter(router: HUDRouter) {
-        tab = .url
-        direction = .encode
-        reset()
-    }
-
-    func didLeave(router: HUDRouter) {
-        reset()
-        toastTask?.cancel()
-        toast = nil
-    }
-
-    func handle(_ key: HUDKey, router: HUDRouter) -> Bool {
+    /// 由 `CodecWindowController` 的局部监视器转发进来。
+    /// 返回 true 表示这个组合已消费，事件不再传给输入框。
+    func handle(_ key: HUDKey) -> Bool {
         switch key {
-        case .enter:
-            // 回车在这里没有"执行"语义（本来就是实时的），拿来做方向反转最省一次移动。
-            guard tab.isReversible else { return false }
-            direction = direction.toggled
-            return true
-
         case .command(let character):
             if let target = Self.tab(for: character) {
                 tab = target
@@ -247,13 +232,6 @@ final class CodecController: ModuleControlling {
         case "4": .jwt
         default: nil
         }
-    }
-
-    private func reset() {
-        inputs = [:]
-        output = ""
-        errorMessage = nil
-        jwt = nil
     }
 
     private func recompute() {

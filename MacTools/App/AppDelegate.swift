@@ -172,23 +172,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         _ = environment.calculator.handle(.arrowDown, router: environment.router)
                     }
                 case "quickApps": environment.router.open(.quickApps)
-                case "json", "json-collapsed", "json-edit":
-                    // 抓 JSON 版式用：塞一段嵌套对象，回车格式化；
-                    // `json-collapsed` 额外折叠第一个块（等价于点行号栏的三角）。
-                    environment.router.open(.json)
-                    environment.router.setText(
-                        "{\"name\":\"MacTools\",\"version\":\"1.0.0\",\"tags\":[\"macos\",\"swift\",\"utility\"],\"nested\":{\"deep\":{\"value\":42,\"enabled\":true}},\"count\":1234,\"ratio\":0.85}"
-                    )
-                    _ = environment.json.handle(.enter, router: environment.router)
+                case "json", "json-collapsed", "json-java", "json-python", "json-empty":
+                    // 抓 JSON 工作台版式用：灌一段嵌套对象，直接开窗口。
+                    // `json-collapsed` 折起第一个块；`json-java` / `json-python` 切到代码生成；
+                    // `json-empty` 留着看空态（含「载入示例」入口）。
+                    environment.jsonWindow.show()
+                    if state != "json-empty" {
+                        environment.json.updateSource(
+                            "{\"name\":\"MacTools\",\"version\":\"1.0.0\",\"tags\":[\"macos\",\"swift\",\"utility\"],\"nested\":{\"deep\":{\"value\":42,\"enabled\":true}},\"count\":1234,\"ratio\":0.85}"
+                        )
+                        environment.json.setOutputKind(.pretty)
+                        environment.json.refresh()
+                    }
                     if state == "json-collapsed", let block = environment.json.foldBlocks.first {
                         environment.json.toggleFold(rawLine: block.startLine)
-                    } else if state == "json-edit" {
-                        environment.json.beginEditing()
+                    } else if state == "json-java" {
+                        environment.json.setOutputKind(.java)
+                    } else if state == "json-python" {
+                        environment.json.setOutputKind(.python)
+                    }
+                    if let window = NSApp.windows.first(where: { $0.title == "MacTools JSON" }) {
+                        target = window
                     }
                 case "codec", "codec-base64", "codec-unicode", "codec-jwt":
-                    // 抓四页版式用：先 open（会触发 didEnter 归位到 URL/编码），再摆状态。
+                    // 抓四页版式用：先开窗口，再摆状态。
                     // 顺序不能反 —— `input` 的读写都落在当前页签的槽位上。
-                    environment.router.open(.codec)
+                    environment.codecWindow.show()
                     switch state {
                     case "codec-base64":
                         environment.codec.tab = .base64
@@ -204,8 +213,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         environment.codec.input =
                             "https://example.com/search?q=mac tools&lang=zh-CN#results"
                     }
+                    if let window = NSApp.windows.first(where: { $0.title == "MacTools 编解码" }) {
+                        target = window
+                    }
                 case "crypto", "crypto-aes", "crypto-rsa":
-                    environment.router.open(.crypto)
+                    environment.cryptoWindow.show()
                     switch state {
                     case "crypto-aes":
                         environment.crypto.tab = .aes
@@ -224,6 +236,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     default:
                         environment.crypto.tab = .hash
                         environment.crypto.hashInput = "MacTools"
+                    }
+                    if let window = NSApp.windows.first(where: { $0.title == "MacTools 加解密" }) {
+                        target = window
                     }
                 case "imageTools", "imageTools-base64", "imageTools-jpeg", "imageTools-palette":
                     environment.openToolWindow(.imageTools)

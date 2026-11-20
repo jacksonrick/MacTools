@@ -52,13 +52,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
 
+        // 只有「打开 MacTools」一条入口：工具都在网格里，窗口型工具（JSON / 编解码 /
+        // 加解密 / SSH / 图片工具）用快捷键或网格图标进，不必在菜单里再列一遍。
         let openItem = NSMenuItem(title: "打开 MacTools", action: #selector(openHUD), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
-
-        let sshItem = NSMenuItem(title: "打开 SSH", action: #selector(openSSH), keyEquivalent: "")
-        sshItem.target = self
-        menu.addItem(sshItem)
 
         menu.addItem(.separator())
 
@@ -83,10 +81,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func openHUD() {
         environment.toggleIsland()
-    }
-
-    @objc private func openSSH() {
-        environment.openToolWindow(.ssh)
     }
 
     @objc private func openSettings() {

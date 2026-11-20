@@ -3,10 +3,10 @@ import SwiftUI
 /// 工具标识。网格、热键、设置、路由全部以它为唯一键。
 ///
 /// 分成四类（见 AGENTS.md §3.2）：
-/// - `page`：有独立浮层（剪贴板 / 翻译 / 计算器 / JSON / 编解码 / 加解密）
+/// - `page`：有独立浮层（剪贴板 / 翻译 / 计算器）
 /// - `action`：点一下直接执行，没有浮层（截图直接进入选区、取色直接进全屏取色）
 /// - `widget`：自身就是完整内容，点它没有第二层（日历只显示本月月历、系统监控只显示读数）
-/// - `window`：需要常规 mac 窗口与键盘，抢焦点、有主菜单、人工关闭（SSH / 图片工具）
+/// - `window`：需要常规 mac 窗口与键盘，抢焦点、有主菜单、人工关闭（JSON / 编解码 / 加解密 / SSH / 图片工具）
 ///
 /// 新增模块只能**追加在末尾**：`makeDefault` 按 `allCases` 顺序落位，
 /// 插在中间会让所有老用户的默认布局位移。
@@ -110,7 +110,10 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .screenshot, .colorPicker: .action
         case .calendar, .systemMonitor, .weather: .widget
-        case .ssh, .imageTools: .window
+        // 工作台型工具：左边贴原文、右边看结果，需要长期开着来回比对，
+        // 浮层那套「失焦即收」会把正在核对的内容一起收掉，所以走常规窗口。
+        // 编解码 / 加解密与 JSON 同一套外壳（`WorkbenchShell` / `ToolWindowController`）。
+        case .ssh, .imageTools, .json, .codec, .crypto: .window
         default: .page
         }
     }
@@ -153,23 +156,11 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
 
     /// 浮层顶部是否显示输入框。
     ///
-    /// 新增的 4 个工具全是 false：取色与图片工具没有浮层；编解码 / 加解密的输入在
-    /// 卡片内的多行编辑器里，顶部那条单行 `NSTextField` 装不下（也装不下 JWT 那种 1KB 串）。
+    /// 只有「输入就是一句话」的浮层才要顶部那条单行 `NSTextField`。
+    /// 工作台型工具（JSON / 编解码 / 加解密）都是 false：它们的输入在窗口里自己的多行编辑器上。
     var usesTextInput: Bool {
         switch self {
-        case .clipboard, .translation, .calculator, .json, .quickApps: true
-        default: false
-        }
-    }
-
-    /// 卡片里有自己的多行编辑器。
-    ///
-    /// 只影响一件事：`⇧↩` 要不要放行给编辑器换行。
-    /// `AppEnvironment.handlePanelKey` 在窗口层截获回车（不依赖隐形输入框的 doCommandBy），
-    /// 所以对这类工具必须把 ⇧ 那一支漏过去，否则用户永远打不出第二行。
-    var usesInlineEditor: Bool {
-        switch self {
-        case .codec, .crypto: true
+        case .clipboard, .translation, .calculator, .quickApps: true
         default: false
         }
     }

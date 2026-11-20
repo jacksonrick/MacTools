@@ -1,33 +1,49 @@
 import SwiftUI
 
-/// 加解密浮层内容：页签 + 三页（摘要 / AES / RSA）。
-struct CryptoModuleView: View {
+/// 加解密工作台：顶部三页与选项，中间按页展开（摘要四行 / AES 两栏 / RSA 密钥与结果）。
+///
+/// 窗口化带来的实际好处是 RSA 那一页：公钥、明文、密文以前挤在 430pt 高里，
+/// 三块各自只能分到六十来点，长密钥得滚着看。
+struct CryptoWorkbenchView: View {
     let controller: CryptoController
-    let router: HUDRouter
 
     var body: some View {
-        ModuleCard(
-            height: CardMetrics.workbenchHeight,
+        WorkbenchShell(
             status: controller.statusText,
-            hint: controller.hintText,
-            alert: controller.isError || controller.toast != nil
+            tone: statusTone,
+            hint: controller.hintText
         ) {
-            VStack(spacing: 9) {
-                header
+            toolbar
+        } content: {
+            VStack(spacing: 10) {
                 pane
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
     }
 
-    // MARK: - 页签行
+    private var statusTone: WorkbenchTone {
+        if controller.isError { return .warning }
+        return controller.toast == nil ? .normal : .notice
+    }
 
-    private var header: some View {
-        HStack(spacing: 10) {
+    // MARK: - 工具栏
+
+    private var toolbar: some View {
+        HStack(spacing: 12) {
             TabStrip(items: tabItems, selection: tabBinding)
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
             headerControls
+            ToolButton(
+                title: "复制结果",
+                symbol: "doc.on.doc",
+                prominent: true,
+                enabled: controller.canCopy
+            ) {
+                controller.copyPrimary()
+            }
         }
-        .frame(height: 26)
     }
 
     @ViewBuilder
@@ -84,14 +100,14 @@ struct CryptoModuleView: View {
     // MARK: - 摘要
 
     private var hashPane: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 BlockHeader("原文", meta: "\(controller.hashInput.count) 字符") {
                     HStack(spacing: 6) {
                         ToolButton(title: "粘贴", symbol: "doc.on.clipboard") {
                             controller.paste(into: .hash)
                         }
-                        ToolButton(title: "清空") {
+                        ToolButton(title: "清空", enabled: !controller.hashInput.isEmpty) {
                             controller.hashInput = ""
                         }
                     }
@@ -99,11 +115,11 @@ struct CryptoModuleView: View {
 
                 PlainTextEditor(
                     text: Binding(get: { controller.hashInput }, set: { controller.hashInput = $0 }),
-                    fontSize: 12,
+                    fontSize: 12.5,
                     placeholder: "输入或粘贴原文"
                 )
                 .toolWell()
-                .frame(height: 64)
+                .frame(minHeight: 96, maxHeight: .infinity)
             }
 
             VStack(spacing: 4) {
@@ -112,10 +128,6 @@ struct CryptoModuleView: View {
                 hashRow("SHA-256", controller.hashes?.sha256, length: 64)
                 hashRow("SHA-512", controller.hashes?.sha512, length: 128)
             }
-            // 居中而不是贴顶：四行固定 26pt，卡片是 430（按两栏页定的高），
-            // 贴顶会让下半部分空出近三分之一。两种页签共用一张卡片，
-            // 高度不能跟着页签跳，那就让内容在剩余空间里坐正。
-            .frame(maxHeight: .infinity, alignment: .center)
         }
     }
 
@@ -158,7 +170,7 @@ struct CryptoModuleView: View {
     // MARK: - AES
 
     private var aesPane: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             HStack(spacing: 8) {
                 SegmentedControl(
                     options: AESEngine.Mode.allCases.map {
@@ -183,8 +195,8 @@ struct CryptoModuleView: View {
 
                 Spacer(minLength: 0)
 
-                // 竖线是给「密钥 / IV 编码」划界的：它和左边那组（模式 / 填充）
-                // 管的是两件事，只隔 8pt 的话六颗按钮会连成一片。
+                // 竖线给「密钥 / IV 编码」划界：它和左边那组（模式 / 填充）管的是两件事，
+                // 只隔 8pt 的话六颗按钮会连成一片。
                 Rectangle()
                     .fill(Color.primary.opacity(0.12))
                     .frame(width: 1, height: 14)
@@ -205,14 +217,14 @@ struct CryptoModuleView: View {
             }
             .frame(height: 24)
 
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
+            HSplitView {
+                VStack(alignment: .leading, spacing: 8) {
                     BlockHeader(controller.aesIsEncrypting ? "明文" : "密文") {
                         HStack(spacing: 6) {
                             ToolButton(title: "粘贴", symbol: "doc.on.clipboard") {
                                 controller.paste(into: .aesInput)
                             }
-                            ToolButton(title: "清空") {
+                            ToolButton(title: "清空", enabled: !controller.aesInput.isEmpty) {
                                 controller.aesInput = ""
                             }
                         }
@@ -242,9 +254,10 @@ struct CryptoModuleView: View {
                         )
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 340)
+                .padding(.trailing, 12)
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     ResultBlock(
                         title: controller.aesIsEncrypting ? "密文" : "明文",
                         meta: controller.aesResult.isEmpty ? nil : "\(controller.aesResult.count) 字符",
@@ -274,9 +287,9 @@ struct CryptoModuleView: View {
                     }
                     .frame(height: 24)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 340)
+                .padding(.leading, 12)
             }
-            .frame(maxHeight: .infinity)
         }
     }
 
@@ -284,7 +297,7 @@ struct CryptoModuleView: View {
 
     @ViewBuilder
     private var rsaPane: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             HStack(spacing: 12) {
                 SegmentedControl(
                     options: RSAEngine.Padding.allCases.map { .init(value: $0, title: $0.title) },
@@ -331,7 +344,7 @@ struct CryptoModuleView: View {
     }
 
     private var rsaOperatePane: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HSplitView {
             VStack(alignment: .leading, spacing: 6) {
                 BlockHeader(
                     controller.rsaMode == .encrypt ? "公钥" : "私钥",
@@ -343,7 +356,7 @@ struct CryptoModuleView: View {
                                 into: controller.rsaMode == .encrypt ? .rsaPublic : .rsaPrivate
                             )
                         }
-                        ToolButton(title: "清空") {
+                        ToolButton(title: "清空", enabled: !currentPEM.isEmpty) {
                             if controller.rsaMode == .encrypt {
                                 controller.rsaPublicPEM = ""
                             } else {
@@ -355,11 +368,7 @@ struct CryptoModuleView: View {
 
                 PlainTextEditor(
                     text: Binding(
-                        get: {
-                            controller.rsaMode == .encrypt
-                                ? controller.rsaPublicPEM
-                                : controller.rsaPrivatePEM
-                        },
+                        get: { currentPEM },
                         set: {
                             if controller.rsaMode == .encrypt {
                                 controller.rsaPublicPEM = $0
@@ -374,9 +383,10 @@ struct CryptoModuleView: View {
                 .toolWell()
                 .frame(maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 340)
+            .padding(.trailing, 12)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 BlockHeader(
                     controller.rsaMode == .encrypt ? "明文" : "密文",
                     meta: controller.rsaLimit.map { "单块上限 \($0) 字节" }
@@ -385,7 +395,7 @@ struct CryptoModuleView: View {
                         ToolButton(title: "粘贴", symbol: "doc.on.clipboard") {
                             controller.paste(into: .rsaInput)
                         }
-                        ToolButton(title: "清空") {
+                        ToolButton(title: "清空", enabled: !controller.rsaInput.isEmpty) {
                             controller.rsaInput = ""
                         }
                     }
@@ -397,7 +407,7 @@ struct CryptoModuleView: View {
                     placeholder: controller.rsaMode == .encrypt ? "要加密的文本" : "粘贴密文"
                 )
                 .toolWell()
-                .frame(height: 78)
+                .frame(minHeight: 84, maxHeight: 140)
 
                 ResultBlock(
                     title: controller.rsaMode == .encrypt ? "密文" : "明文",
@@ -409,32 +419,37 @@ struct CryptoModuleView: View {
                 )
                 .frame(maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 340)
+            .padding(.leading, 12)
         }
-        .frame(maxHeight: .infinity)
+    }
+
+    private var currentPEM: String {
+        controller.rsaMode == .encrypt ? controller.rsaPublicPEM : controller.rsaPrivatePEM
     }
 
     private var rsaGeneratedPane: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HSplitView {
             ResultBlock(
                 title: "公钥",
                 meta: controller.rsaPublicPEM.isEmpty ? "未生成" : "RSA PUBLIC KEY",
                 text: controller.rsaPublicPEM,
-                placeholder: "点右上「生成 2048」",
+                placeholder: "点上方「生成 2048」",
                 onCopy: { controller.copy(controller.rsaPublicPEM, label: "已复制公钥") }
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 340)
+            .padding(.trailing, 12)
 
             ResultBlock(
                 title: "私钥",
                 meta: controller.rsaPrivatePEM.isEmpty ? "未生成" : "RSA PRIVATE KEY",
                 text: controller.rsaPrivatePEM,
-                placeholder: "私钥只在内存里，关闭浮层即清空",
+                placeholder: "私钥只在内存里，关窗即清空",
                 onCopy: { controller.copy(controller.rsaPrivatePEM, label: "已复制私钥") }
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 340)
+            .padding(.leading, 12)
         }
-        .frame(maxHeight: .infinity)
     }
 
     // MARK: - 单行字段

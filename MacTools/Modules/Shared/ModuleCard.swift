@@ -5,11 +5,6 @@ enum CardMetrics {
     static var width: CGFloat { PanelPositioner.contentWidth }
     /// 剪贴板固定高度：保证列表滚动区稳定，切换条目时卡片不跳动。
     static let listHeight: CGFloat = 400
-    /// 工作台式卡片（编解码 / 加解密）：两栏编辑器需要比列表更高一点。
-    ///
-    /// 430 是按「页签 + 两栏 250 + 选项行 + 状态行」倒推的：
-    /// 再矮两栏会挤成一行 3 行文本，再高浮层就要顶到屏幕下半区。
-    static let workbenchHeight: CGFloat = 430
 }
 
 /// 功能内容卡片：工具条在卡片之上。

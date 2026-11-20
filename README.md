@@ -4,7 +4,7 @@
 
 **一个从灵动岛展开的 macOS 菜单栏工具集**
 
-剪贴板历史 · 区域截图标注 · 划词翻译 · 自然语言计算器 · JSON 格式化 · 编解码 · 加解密 · 图片工具 · 取色 · 日历 · 快捷应用 · 系统监控 · 天气 · SSH 终端与 SFTP
+剪贴板历史 · 区域截图标注 · 划词翻译 · 自然语言计算器 · JSON 工作台（格式化 / 转 Java / Python） · 编解码 · 加解密 · 图片工具 · 取色 · 日历 · 快捷应用 · 系统监控 · 天气 · SSH 终端与 SFTP
 
 ![Platform](https://img.shields.io/badge/macOS-26.0%2B-000000?logo=apple\&logoColor=white)
 
@@ -76,16 +76,20 @@
 - SoulverCore 驱动，边输入边出结果：四则、括号、百分比、单位换算（大数按千分位显示完整数字，不用 10k 之类缩写）
 - `↓` 调出历史（最多 10 条），`↩` 把结果直接键入到当前光标处
 
-### JSON 格式化
+### JSON 工作台
 
-![JSON 格式化](images/6.png)
+![JSON 工作台](images/6.png)
 
-- 粘贴原始 JSON（包括被转义成 `{\"a\":1}` 的那种），`↩` 格式化：自动去转义、2 空格缩进
-- 语法高亮 + 行号；点行号栏上的三角可折叠该 `{}` / `[]`——只收这一个块，原地变成一行 `…`
-- `⌘M` 压缩成单行，`⌘C` 复制，双击进入编辑（编辑时自动展开，`Esc` 或「完成」提交）
+- 独立窗口，左原文右结果：左边贴 JSON（含被转义成 `{\"a\":1}` 的那种），右边即时出结果，两边可以对照着改
+- 四种输出：**格式化**（2 空格缩进，语法高亮 + 行号）、**压缩**（单行）、**Java**（POJO，可选 getter / setter，嵌套对象生成 `static` 内部类，对象数组生成 `List<T>`）、**Python**（`@dataclass`，`null` 走 `Optional[Any]`，字段名转 snake_case）
+- 「去除转义」一键把日志里抠出来的 `{\"a\":1}` 还原成可读 JSON
+- 点行号栏上的三角可折叠该 `{}` / `[]`——只收这一个块，原地变成一行 `…`
+- 自动刷新默认开（280ms 防抖）：解析失败只报错，右栏保留上一次的合法结果，不会边打字边闪空
+- `⌘↩` 立即重算、`⌘⇧U` 去转义、`⌘⇧C` 复制结果；关窗不清内容，下次打开还在
 
 格式化由字符扫描完成而不是「解析成 AST 再序列化」，所以键的顺序、`1.50` 这类数字写法、  
-`1e3` 这类指数都会原样保留——`JSONSerialization` 会按哈希重排键，格式化完看着像换了张脸。
+`1e3` 这类指数都会原样保留——`JSONSerialization` 会按哈希重排键，格式化完看着像换了张脸。  
+生成代码那条路另有一套有序解析器（`JSONNodeParser`），它要的是结构、键序与类型推断。
 
 ### 日历
 
@@ -133,24 +137,28 @@
 
 ### 编解码
 
-浮层型，四页共用一张卡片：URL / Base64 / Unicode / JWT。
+窗口型（和 JSON 同一套工作台外壳），四页共用一扇窗：URL / Base64 / Unicode / JWT。
+
+![编解码窗口](images/14.png)
 
 - **没有执行按钮**：本地运算微秒级，边打边看比按回车快
-- **不自动猜方向**：`abc` 既是合法 Base64 也是合法文本，猜错比不猜更烦。方向是显式两态，`⌘R` 反转，`↩` 也反转（回车在这里没有「提交」语义）
-- **四页各存各的输入**，来回切不丢
+- **不自动猜方向**：`abc` 既是合法 Base64 也是合法文本，猜错比不猜更烦。方向是显式两态，`⌘R` 反转（窗口里的回车要留给编辑器换行，不再兼作反转）
+- **四页各存各的输入**，来回切不丢；关窗也留着 —— 编好一段回贴到浏览器，再回来还在
 - URL：组件 / 整段两档，`+` 是否当作空格；Base64：URL-safe 字母表、按行折行
 - Unicode：`\uXXXX`（JSON）/ `\u{4E2D}`（Swift）/ `&#x4E2D;`（HTML）三种风格，可选大写、只转非 ASCII、是否拆代理对
-- JWT **只解不验**：header 与 payload 分开看，标出 `alg` 与过期时间，页签行挂一颗橙色「未验签」标记
-- `⌘1`–`⌘4` 切页，`⌘⇧C` 复制整个结果（`⌘C` 留给系统复制选中片段）；内容不落盘，关闭即清空
+- JWT **只解不验**：header 与 payload 分开看，标出 `alg` 与过期时间，页签行挂一颗橙色「只解不验签」标记
+- `⌘1`–`⌘4` 切页，`⌘⇧C` 复制整个结果（`⌘C` 留给系统复制选中片段）；内容只在内存，不落盘
 
 ### 加解密
 
-浮层型，三页：摘要 / AES / RSA。
+窗口型，三页：摘要 / AES / RSA。
+
+![加解密窗口](images/15.png)
 
 - **摘要**：MD5 / SHA-1 / SHA-256 / SHA-512 **四行同屏一次算完**，可切大小写。MD5 是手写的 60 行——`CryptoKit` 没有 MD5，`CommonCrypto` 的 `CC_MD5` 从 10.15 起弃用（每处调用一条告警，本项目要求零告警），算法本身固定死在 RFC 1321，自己写反而最稳
 - **AES**：CBC / GCM / ECB，密钥与 IV 都可填文本 / Hex / Base64，输出 Base64 或 Hex；IV 旁边有随机生成按钮（CBC 复用 IV 等于把明文结构送出去）
 - **RSA**：加密 / 解密 / 生成密钥三态，PKCS#1 v1.5 与 OAEP-SHA256 两种填充，2048 / 4096 位，公钥私钥都是 PEM；单块上限按填充算（减去 11 / 66 字节），**超长明确报错，不静默截断**——截断出来的密文解不回原文，比报错难查得多
-- **密钥不落盘**：只在内存里，关闭即清空；也不做「密码 → 密钥」的隐式派生，那会让人误以为随手一个密码就安全
+- **密钥不落盘**：只在内存里，而且**关窗即清空**（编解码那种"留着下次接着用"在这里刻意不做）；也不做「密码 → 密钥」的隐式派生，那会让人误以为随手一个密码就安全
 
 ### 图片工具
 
@@ -194,16 +202,19 @@
 
 | 入口                    | 默认快捷键 | 说明            |
 | --------------------- | ----- | ------------- |
-| 剪贴板 / 翻译 / 计算器 / JSON / 编解码 / 加解密 | 未绑定   | 有浮层，按下即打开     |
+| 剪贴板 / 翻译 / 计算器 | 未绑定   | 有浮层，按下即打开     |
 | 区域截图                  | `⌥⇧4` | 动作型，直接进入选区    |
 | 取色                    | 未绑定   | 动作型，按下即进全屏取色  |
 | 划词翻译                  | `⌥T`  | 动作型，取词后打开翻译浮层 |
+| JSON                   | 未绑定   | 窗口型，打开 JSON 工作台（在「独立窗口」组） |
+| 编解码                  | 未绑定   | 窗口型，打开编解码窗口（在「独立窗口」组） |
+| 加解密                  | 未绑定   | 窗口型，打开加解密窗口（在「独立窗口」组） |
 | SSH                    | `⌥S`  | 窗口型，打开主机管理窗口（在「独立窗口」组） |
 | 图片工具                  | 未绑定   | 窗口型，打开即可拖入（在「独立窗口」组） |
 
 日历、系统监控与天气是组件型，不参与快捷键（点它们也不会有第二层）。快捷应用曾经有个"打开快速启动浮层"的快捷键，现在也一并去掉了——宫格本身就是启动器，多一个同样内容的浮层只是多一层。
 
-那六个带浮层的工具默认不绑键——每个人的习惯键位不一样，预设一个反而容易和别的软件撞上。网格本身没有键盘入口：它是鼠标发现层，键盘走上面这张表。
+那三个还带浮层的工具默认不绑键——每个人的习惯键位不一样，预设一个反而容易和别的软件撞上。窗口型工具也不预置：它们常驻一扇窗，绑一个全局键反而容易误触。网格本身没有键盘入口：它是鼠标发现层，键盘走上面这张表。
 
 岛内与浮层内：
 
@@ -215,9 +226,9 @@
 | 剪贴板            | `↑` `↓` 选择，`⌘1`–`⌘9` 直取，`⌘P` 置顶，`↩` 粘贴                                    |
 | 计算器            | 直接输入表达式，`↓` 进历史（`↓` 往更旧、`↑` 回更新，列表跟随选中项滚动；两种形态卡片同高，切换时窗口不跳），`↩` 键入结果      |
 | 翻译             | `↩` 翻译（有译文时改为键入），`↓` 进历史（同样跟随滚动），`⌘L` 切换目标语言                              |
-| JSON           | `↩` 格式化（原地变换，窗口保留），`⌘M` 压缩，`⌘C` 复制，点行号栏折叠/展开单个对象，双击编辑                     |
-| 编解码            | `⌘1`–`⌘4` 切 URL / Base64 / Unicode / JWT，`⌘R` 或 `↩` 反转方向，`⌘⇧C` 复制结果                  |
-| 加解密            | `⌘1`–`⌘3` 切摘要 / AES / RSA，`⌘⇧C` 复制结果                                        |
+| JSON 工作台        | `⌘↩` 立即重算（自动刷新默认开），`⌘⇧U` 去转义，`⌘⇧C` 复制结果，点行号栏折叠/展开单个对象；窗口内是常规文本框，方向键 / 选择 / `⌘C` 都走系统行为 |
+| 编解码            | `⌘1`–`⌘4` 切 URL / Base64 / Unicode / JWT，`⌘R` 反转方向，`⌘⇧C` 复制结果；关窗保留内容                |
+| 加解密            | `⌘1`–`⌘3` 切摘要 / AES / RSA，`⌘⇧C` 复制结果；关窗即清空密钥与明文                          |
 | 图片工具           | 拖入即加载；「换一张」选择文件；`保存` 写输出目录、`另存为…` 自选位置、`替换源文件` 覆盖并备份 `.orig`              |
 | 取色             | 单击复制 `rgb(...)`，按住 `⇧` 单击复制 `#RRGGBB`，`Esc` 取消                                        |
 | 日历 / 系统监控 / 天气 | 无按键：它们是看板，点它不会打开第二层                                                       |
@@ -297,7 +308,7 @@ ad-hoc：   designated => cdhash H"7679dc26…"                        ← 每�
 
 翻译凭据、和风天气的 API 密钥、SSH 密码都以明文存在数据库里，依赖文件权限保护（库 `0600`、目录 `0700`）——如果你更希望隔离，可以把 `TranslationService` 的读写改回 `KeychainStore`。SSH 密码走临时 `SSH_ASKPASS` 脚本交给系统 `ssh`（脚本目录 `0700`、文件 `0700`，用完即删），命令行里看不到明文。
 
-本项目不做敏感内容过滤，剪贴板内容原样入库；容量与单条上限可在设置中调整。**编解码与加解密的输入、密钥只在内存里**，关闭浮层即清空，不写数据库也不写 `UserDefaults`；图片工具只记「上次用过的目录」这一项。**网络请求只有两处**：翻译接口与天气（和风）接口，都只在你主动使用时发出，不附带任何标识信息；无遥测。
+本项目不做敏感内容过滤，剪贴板内容原样入库；容量与单条上限可在设置中调整。**编解码与加解密的输入、密钥只在内存里**：编解码关窗保留（方便回贴），加解密**关窗即清空**，两者都不写数据库也不写 `UserDefaults`；图片工具只记「上次用过的目录」这一项。**网络请求只有两处**：翻译接口与天气（和风）接口，都只在你主动使用时发出，不附带任何标识信息；无遥测。
 
 ## 项目结构
 
@@ -306,7 +317,7 @@ MacTools/
   App/            入口、AppDelegate、依赖容器、DEBUG 自检
   Core/
     Island/       网格：布局算法、几何、常驻窗口、悬停感知、拖拽
-    Panel/        工具浮层、两态路由、位置计算、隐形输入框
+    Panel/        工具浮层、两态路由、工作台窗口基类（ToolWindowController）、位置计算、隐形输入框
     Hotkey/       Carbon 全局热键、快捷键录制、开机自启
     Settings/     设置存储与九个设置页
     Permissions/  权限协调、⌘V 合成粘贴
@@ -318,13 +329,13 @@ MacTools/
     Screenshot/   冻结整屏、选区覆盖层、标注画布、工具条
     Translation/  双引擎 Provider、取词服务、TTS
     Calculator/   SoulverCore 引擎与视图
-    JSON/         格式化/压缩/折叠、语法高亮代码视图
+    JSON/         工作台窗口：格式化 / 压缩 / 折叠、转 Java / Python、语法高亮代码视图
     Calendar/     月历排版、农历、2×2 组件（不依赖 EventKit）
     QuickApps/    3×2 宫格启动器、图标缓存（增删排序在设置页）
     SystemMonitor/ mach 采样（CPU / 内存 / 磁盘 / 网速）、2×2 组件
     Weather/      和风天气客户端（实时 + 3 天 + GeoAPI）、10 分钟冷却、2×1 组件
-    Codec/        URL / Base64 / Unicode / JWT 编解码引擎、四页浮层
-    Crypto/       摘要（含手写 MD5）、AES、RSA 引擎与三页浮层
+    Codec/        URL / Base64 / Unicode / JWT 编解码引擎、四页工作台窗口
+    Crypto/       摘要（含手写 MD5）、AES、RSA 引擎与三页工作台窗口
     ImageTools/   图片工具窗口：转换 / 压缩、索引色 PNG 编码器、Base64 还原
     ColorPicker/  全屏取色覆盖层、放大镜小窗、色值卡
     SSH/
@@ -373,7 +384,7 @@ MACTOOLS_DEBUG_SNAPSHOT_STATE=clipboard \
 open -n build/Build/Products/Debug/MacTools.app
 ```
 
-可用的状态有 `island`（网格本体）/ `clipboard` / `translation` / `translation-result`（等真实接口返回再截）/ `translation-history` / `calculator` / `calculator-recent`（编辑态 + 最近三条）/ `calculator-history`（历史列表）/ `quickApps` / `json` / `json-collapsed` / `json-edit` / `annotate` / `codec` / `codec-base64` / `codec-unicode` / `codec-jwt` / `crypto` / `crypto-aes` / `crypto-rsa`（会先生成一把 2048 位密钥再截）/ `imageTools` / `imageTools-base64` / `imageTools-jpeg`（JPEG 60 + 缩到 1280）/ `imageTools-palette`（PNG 256 色）/ `colorPicker` / `colorPicker-stress` / `colorPicker-warp`（把光标挪到指定点，反过来验证覆盖层算出的坐标）/ `colorPicker-multi`（每块屏都铺假图，验证「多屏仍然只有一个放大镜」）/ `settings`。另可用 `MACTOOLS_DEBUG_SHOW_ISLAND=1` 直接把网格展开并保持运行（配合 `screencapture` 检查真实窗口投影），`MACTOOLS_DEBUG_SETTINGS=<page>` 把设置窗停在指定页，`MACTOOLS_DEBUG_WEATHER=1` 用假快照渲染天气格子（没有 Key 也能看版式），`MACTOOLS_DEBUG_TEXT=<例句>` 换掉翻译态预置的那句，`MACTOOLS_DEBUG_BACKDROP=<png>` 给标注态换一张假桌面背景。玻璃材质在离屏快照里会失真，要看真实版式请加 `MACTOOLS_DEBUG_SOLID=1` 强制实体材质，配合 `MACTOOLS_DEBUG_APPEARANCE=light|dark` 检查浅色/深色。另有 `MACTOOLS_DEBUG_FLOW` 系列用于复现截图链路的时序问题，`MACTOOLS_DEBUG_TRACE=1` 打开诊断日志（默认这些日志连字符串都不会拼出来，Release 里更是不落地）。
+可用的状态有 `island`（网格本体）/ `clipboard` / `translation` / `translation-result`（等真实接口返回再截）/ `translation-history` / `calculator` / `calculator-recent`（编辑态 + 最近三条）/ `calculator-history`（历史列表）/ `quickApps` / `json` / `json-collapsed`（折起第一个块）/ `json-java` / `json-python` / `json-empty`（空态）/ `annotate` / `codec` / `codec-base64` / `codec-unicode` / `codec-jwt` / `crypto` / `crypto-aes` / `crypto-rsa`（会先生成一把 2048 位密钥再截）/ `imageTools` / `imageTools-base64` / `imageTools-jpeg`（JPEG 60 + 缩到 1280）/ `imageTools-palette`（PNG 256 色）/ `colorPicker` / `colorPicker-stress` / `colorPicker-warp`（把光标挪到指定点，反过来验证覆盖层算出的坐标）/ `colorPicker-multi`（每块屏都铺假图，验证「多屏仍然只有一个放大镜」）/ `settings`。另可用 `MACTOOLS_DEBUG_SHOW_ISLAND=1` 直接把网格展开并保持运行（配合 `screencapture` 检查真实窗口投影），`MACTOOLS_DEBUG_SETTINGS=<page>` 把设置窗停在指定页，`MACTOOLS_DEBUG_WEATHER=1` 用假快照渲染天气格子（没有 Key 也能看版式），`MACTOOLS_DEBUG_TEXT=<例句>` 换掉翻译态预置的那句，`MACTOOLS_DEBUG_BACKDROP=<png>` 给标注态换一张假桌面背景。玻璃材质在离屏快照里会失真，要看真实版式请加 `MACTOOLS_DEBUG_SOLID=1` 强制实体材质，配合 `MACTOOLS_DEBUG_APPEARANCE=light|dark` 检查浅色/深色。另有 `MACTOOLS_DEBUG_FLOW` 系列用于复现截图链路的时序问题，`MACTOOLS_DEBUG_TRACE=1` 打开诊断日志（默认这些日志连字符串都不会拼出来，Release 里更是不落地）。
 
 ## 已知限制
 

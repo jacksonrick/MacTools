@@ -40,7 +40,7 @@ final class HotkeyManager {
             }
         }
 
-        /// 有浮层的工具入口。
+        /// 有第二层的工具入口（浮层或常规窗口）。
         ///
         /// 快捷应用曾经也在这里，但它的浮层现在已经没有入口了（宫格本身就是启动器），
         /// 留一条"打开快速启动浮层"的快捷键只是给用户一个没有意义的设置项。
@@ -64,7 +64,9 @@ final class HotkeyManager {
         var isAction: Bool { targetModule == nil }
 
         init?(module: ModuleID) {
-            guard module.presentation == .page else { return nil }
+            // 有第二层的工具才能绑全局入口：浮层（page）与常规窗口（window）都算。
+            // `.action` / `.widget` 点一下就到头，没有「打开」这个动作可绑。
+            guard module.presentation == .page || module.presentation == .window else { return nil }
             switch module {
             case .clipboard: self = .clipboard
             case .translation: self = .translation
@@ -73,6 +75,8 @@ final class HotkeyManager {
             case .codec: self = .codec
             case .crypto: self = .crypto
             // 快捷应用没有快捷键入口（浮层已无入口，宫格本身就能启动）。
+            // 图片工具虽然是窗口型，但它的入口在设置页「独立窗口」里单独列出，
+            // 不从这条通用规则走（这里返回 nil 不影响那一条）。
             case .quickApps, .systemMonitor, .screenshot, .calendar,
                  .weather, .ssh, .imageTools, .colorPicker: return nil
             }

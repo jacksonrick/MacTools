@@ -49,15 +49,22 @@ expect("编解码落在 SSH 右侧第一格", def.placement(of: .codec) == Islan
 expect("加解密紧随其后", def.placement(of: .crypto) == IslandPlacement(module: .crypto, col: 4, row: 3, span: .single))
 expect("图片工具占第 4 行第 6 格", def.placement(of: .imageTools) == IslandPlacement(module: .imageTools, col: 5, row: 3, span: .single))
 expect("取色占第 4 行末格（第 4 行排满）", def.placement(of: .colorPicker) == IslandPlacement(module: .colorPicker, col: 6, row: 3, span: .single))
-expect("编解码是浮层型且吃文本输入条？不 —— 输入在卡片内", ModuleID.codec.presentation == .page && !ModuleID.codec.usesTextInput)
-expect("加解密同上", ModuleID.crypto.presentation == .page && !ModuleID.crypto.usesTextInput)
+expect("编解码是窗口型（不再有浮层）", ModuleID.codec.presentation == .window && !ModuleID.codec.usesTextInput)
+expect("加解密同上", ModuleID.crypto.presentation == .window && !ModuleID.crypto.usesTextInput)
 expect("图片工具是窗口型", ModuleID.imageTools.presentation == .window)
 // 这一条特别重要：`.window` 不等于"从网格点不开"。
 // 照抄 SSH 写成 false 的话，`AppEnvironment.activate` 第一句 guard 直接 return，
 // 点图标什么都不发生、也不报错。SSH 是 3×1 组件卡所以 false；图片工具是 1×1 图标卡，必须 true。
 expect("图片工具仍是从网格可点的图标卡", ModuleID.imageTools.opensPageFromGrid)
 expect("取色是动作型", ModuleID.colorPicker.presentation == .action)
-expect("新工具都自带多行编辑器与否：编解码 / 加解密要有", ModuleID.codec.usesInlineEditor && ModuleID.crypto.usesInlineEditor)
+// 「工作台」三件套：JSON / 编解码 / 加解密都必须是常规窗口，且都能从网格点开。
+// 写错成 `.page` 会退化成浮层，写错 `opensPageFromGrid` 会变成点了没反应。
+expect("工作台三件套都是窗口型", ModuleID.allCases.filter { [.json, .codec, .crypto].contains($0) }
+    .allSatisfy { $0.presentation == .window && $0.opensPageFromGrid })
+// 浮层型的收口：新工具不要再悄悄加回浮层。
+expect("浮层只剩剪贴板 / 翻译 / 计算器 / 快捷应用",
+       ModuleID.allCases.filter { $0.presentation == .page }
+       == [.clipboard, .translation, .calculator, .quickApps])
 expect("取色不参与首行铺排", !ModuleID.colorPicker.prefersLeadingRow && ModuleID.clipboard.prefersLeadingRow)
 
 // 2. 落位约束

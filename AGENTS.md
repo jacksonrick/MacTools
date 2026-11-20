@@ -22,7 +22,7 @@ MacTools 是一个**从刘海展开的 macOS 菜单栏工具集**。没有 Dock 
 | 3 | 所有持久数据进**一个** `settings.sqlite` | 备份/迁移/权限只有一处；旧版本 `clips.sqlite` 已合并 | 不新增 UserDefaults / CoreData / 第二个库文件 |
 | 4 | 无遥测、无后台联网 | 用户信任是这类工具的全部资产 | 网络只出现在翻译、天气（以及未来 SSH 连接）里，且均由用户动作触发 |
 | 5 | Swift 6 严格并发；UI 与控制器全部 `@MainActor` | 编译期把数据竞争挡掉 | 跨线程只传 `Sendable` 值；共享状态用 `actor` 或 `@MainActor` 类 |
-| 6 | 关掉即释放，不常驻 | 冷启动快、内存低是这类工具的体感基础 | 浮层关闭 `teardown()`；窗口关闭销毁 controller；只有菜单栏项、网格窗口、各 Store 常驻 |
+| 6 | 关掉即释放，不常驻 | 冷启动快、内存低是这类工具的体感基础 | 浮层关闭 `teardown()`；窗口关闭摘 `contentView` + 释放窗口（工作台窗口只留 model，"关窗不清内容"指的就是这份 model）；只有菜单栏项、网格窗口、各 Store 常驻 |
 | 7 | **卡片只做展示与入口，不做任何设置** | 岛不抢焦点、面积只有几格；卡片上每多一个可配置点，误触代价就多一分 | 卡片内禁止：`＋`、增删改、开关、输入框、长按菜单配置（详见 §3.3） |
 
 ---
@@ -70,10 +70,10 @@ MacTools 是一个**从刘海展开的 macOS 菜单栏工具集**。没有 Dock 
 
 | 类型 | 语义 | 点一下 | 快捷键 | 有浮层 | 例子 |
 |---|---|---|---|---|---|
-| `.page` | 有独立浮层，用完即收 | 开 non-activating 浮层，接管键盘 | 可绑（`Action.targetModule` 非空） | 是 | 剪贴板 / 翻译 / 计算器 / JSON / 编解码 / 加解密 |
+| `.page` | 有独立浮层，用完即收 | 开 non-activating 浮层，接管键盘 | 可绑（`Action.targetModule` 非空） | 是 | 剪贴板 / 翻译 / 计算器 / 快捷应用 |
 | `.action` | 按下即执行，无界面 | 直接执行 | 可绑（`targetModule == nil`） | 否 | 截图 / 取色 |
 | `.widget` | 格子本身是完整内容 | 什么都不发生（`opensPageFromGrid == false`） | 不绑 | 否 | 日历 / 快捷应用 / 系统监控 / 天气 |
-| `.window` | 需要长期工作与键盘的独立窗口 | 开常规 mac 窗口（`NSApp` 临时 `.regular`） | 绑，且**必须绕开 `HUDRouter`** | 否 | SSH / 图片工具 |
+| `.window` | 需要长期工作与键盘的独立窗口 | 开常规 mac 窗口（`NSApp` 临时 `.regular`） | 绑（`openToolWindow` 分支） | 否 | JSON / 编解码 / 加解密 / SSH / 图片工具 |
 
 判定三问：
 1. 它需要键盘持续输入吗？→ 是：`.window`（浮层那套"失焦即收"会毁掉终端）
@@ -113,14 +113,14 @@ MacTools 是一个**从刘海展开的 macOS 菜单栏工具集**。没有 Dock 
 | 截图 | `.action` | 1×1 | `⌥⇧4` | 无（直接进选区） | 文件存盘 | 通用（保存目录、是否存剪贴板） |
 | 翻译 | `.page` | 1×1 | `⌥T`（划词） | 浮层：原文/译文/历史 | `kv` 凭据 + 历史 | 翻译（引擎、目标语言、发音） |
 | 计算器 | `.page` | 1×1 | 未绑 | 浮层：表达式 + 结果 + 历史 | `kv` 计算历史 | — |
-| JSON | `.page` | 1×1 | 未绑 | 浮层：代码视图 + 折叠 | 无（纯内存） | — |
+| JSON | `.window` | 1×1 | 未绑 | 常规窗口：左原文 / 右结果（格式化 · 压缩 · Java · Python），可折叠 | 无（纯内存，关窗不清） | — |
 | 日历 | `.widget` | 2×2 | — | 无 | 无 | — |
 | 快捷应用 | `.widget` | 3×2 | — | 无（管理在设置里） | `kv` 应用列表 | 快捷应用（增删、拖拽排序） |
 | 系统监控 | `.widget` | 2×2 | — | 无 | 无 | 灵动岛（刷新间隔 1–5s） |
 | 天气 | `.widget` | 2×1 | — | 无 | `kv` 配置 + 快照 | 天气（Host、Key、城市） |
 | SSH | `.window` | 3×1 | `⌥S` | 常规窗口：侧栏主机管理（分组 / CRUD / 测试连接）+ 终端标签 + SFTP 双栏 | `ssh_groups` / `ssh_hosts` / `ssh_bookmarks` | SSH（字号、滚回行数、常用目录） |
-| 编解码 | `.page` | 1×1 | 未绑 | 浮层：URL / Base64 / Unicode / JWT 四页，边打边转 | 无（关闭即清空） | — |
-| 加解密 | `.page` | 1×1 | 未绑 | 浮层：摘要（MD5/SHA-1/256/512）/ AES / RSA 三页 | 无（密钥只在内存） | — |
+| 编解码 | `.window` | 1×1 | 未绑 | 常规窗口：URL / Base64 / Unicode / JWT 四页，边打边转，左输入右输出 | 无（纯内存，关窗不清） | — |
+| 加解密 | `.window` | 1×1 | 未绑 | 常规窗口：摘要（MD5/SHA-1/256/512）/ AES / RSA 三页 | 无（密钥只在内存，关窗即清空） | — |
 | 图片工具 | `.window` | 1×1 | 未绑 | 常规窗口：转换 / 压缩（输出格式、JPEG 质量、PNG 减色、长边上限、输出目录，可另存 / 替换源文件）+ Base64 还原，可拖入文件 | 无（`UserDefaults` 只记上次目录） | — |
 | 取色 | `.action` | 1×1 | 未绑 | 无（全屏覆盖层，单击即复制 `rgb()`） | 剪贴板 | — |
 
@@ -135,7 +135,7 @@ MacTools/
   App/            应用入口、AppDelegate、AppEnvironment（唯一装配点）、菜单栏、自检
   Core/
     Island/       网格：ModuleID、布局算法、窗口、几何、拖拽、格子视图
-    Panel/        HUD：路由、面板、位置、按键输入、工具页外壳
+    Panel/        HUD：路由、面板、位置、按键输入、工具页外壳、工作台窗口基类
     Hotkey/       Carbon 热键 + 录制器
     Settings/     设置状态与设置窗口
     Storage/      数据库、各 Store、Keychain、旧数据迁移
@@ -166,12 +166,12 @@ App → Modules → Core → DesignSystem
 
 1. **`ModuleID`**：加 `case`（**追加在末尾**，位置影响默认布局），补齐 `title` / `symbol` / `subtitle` / `tint` / `presentation` / `gridSpan` / `opensPageFromGrid` / `usesTextInput` 八处。编译器会把全项目所有 `switch` 报错列出来，逐个补——这是设计好的，不要用 `default` 糊过去。
 2. **布局**：确认默认落位（`makeDefault` 先放 1×1 再放大组件，`firstFree` 按行扫描）。若改了已有格子的尺寸，必须 bump `SettingsStore.Key.islandLayoutVersion` 并写迁移，否则老用户存档会错位。
-3. **热键**（仅 `.page` / `.action` / `.window`）：`HotkeyManager.Action` 加 case，补 `displayName`、`targetModule`、`init?(module:)` 三处；在 `SettingsStore.defaultShortcuts` 给默认值（不给也行）。`.window` 必须像 SSH 一样在 `perform()` 顶部提前拦截。
+3. **热键**（仅 `.page` / `.action` / `.window`）：`HotkeyManager.Action` 加 case，补 `displayName`、`targetModule`、`init?(module:)` 三处；在 `SettingsStore.defaultShortcuts` 给默认值（不给也行）。`.window` 与 `.page` 共用同一条路：`targetModule` → `HUDRouter.open` → `presenter.openToolWindow`，窗口自己负责前置（见 `ToolWindowController.show()`）；`.action` 才需要在 `perform()` 的 switch 里单列分支。
 4. **控制器**：`@Observable @MainActor final class XxxController`，持有 Store，暴露给视图的是只读快照。
-5. **视图**：浮层用 `ModuleCard`；组件用满铺自绘（参考 `QuickAppsWidgetView`）；窗口用 `NSWindowController` + `NSHostingView`。
+5. **视图**：浮层用 `ModuleCard`；组件用满铺自绘（参考 `QuickAppsWidgetView`）；工作台窗口用 `ToolWindowController` + `WorkbenchShell`（见 `docs/tool-windows.md`），其余独立窗口用 `NSWindowController` + `NSHostingView`。
 6. **设置**：`SettingsPage` 加 case（`title` / `symbol` 两处），`SettingsStore` 加属性 + `Key`（命名 `<domain>.<key>`，如 `ssh.fontSize`），`didSet` 里 `persist`。
 7. **装配**：`AppEnvironment` 加 `let`、`router.register(...)`（仅 `.page`）、`perform()` 分支、`toolContent` / `islandTileContent` 分支。
-8. **菜单栏**：`MenuBarController` 加菜单项（有窗口的模块必须有）。
+8. **入口**：网格图标 + 快捷键页「独立窗口」组各一条，**不往菜单栏加**。菜单栏只留「打开 MacTools / 设置 / 关于 / 退出」四个人人都用的项；窗口型工具多了以后逐条列进去只会把菜单撑长。
 9. **测试**：`scripts/typecheck/main.swift` 补布局断言；`DebugSelfTest` 补存储/状态机断言；外部依赖补桩。
 10. **文档**：更新本文件 §4 的清单；有独立方案的写 `docs/<模块>.md` 并在 README 功能段补一段。
 

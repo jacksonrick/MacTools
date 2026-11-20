@@ -56,11 +56,10 @@ struct SpotlightBarView: View {
         case .clipboard: "搜索剪贴板"
         case .translation: "输入翻译文本"
         case .calculator: "输入计算表达式"
-        case .json: "粘贴 JSON 后回车格式化"
         case .quickApps: "搜索应用"
         // 这些工具不显示顶部输入条（输入区在卡片内，或者根本没有浮层）。
         case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
-             .codec, .crypto, .imageTools, .colorPicker: ""
+             .json, .codec, .crypto, .imageTools, .colorPicker: ""
         }
     }
 

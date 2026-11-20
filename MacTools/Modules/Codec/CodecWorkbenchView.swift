@@ -1,34 +1,43 @@
 import SwiftUI
 
-/// 编解码浮层内容：页签 + 两栏（输入 ⇄ 输出）+ 选项行。
+/// 编解码工作台：顶部四页与方向，中间左输入右输出，底部状态行。
 ///
-/// 没有顶部输入条：`usesTextInput = false`。顶部那条是单行 `NSTextField`，
-/// 既装不下多行，也装不下 1KB 的 JWT。
-struct CodecModuleView: View {
+/// 与浮层版的差别不在功能，而在「留得住」：窗口可以一直开着，
+/// 编好一段去浏览器里贴一下再回来，页签与输入都还在。
+struct CodecWorkbenchView: View {
     let controller: CodecController
-    let router: HUDRouter
 
     var body: some View {
-        ModuleCard(
-            height: CardMetrics.workbenchHeight,
+        WorkbenchShell(
             status: controller.statusText,
-            hint: controller.hintText,
-            alert: controller.isError || controller.toast != nil
+            tone: statusTone,
+            hint: controller.hintText
         ) {
-            VStack(spacing: 9) {
-                header
+            toolbar
+        } content: {
+            VStack(spacing: 10) {
                 pane
+                if controller.tab != .jwt {
+                    optionsRow
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
     }
 
-    // MARK: - 页签行
+    private var statusTone: WorkbenchTone {
+        if controller.isError { return .warning }
+        return controller.toast == nil ? .normal : .notice
+    }
 
-    private var header: some View {
+    // MARK: - 工具栏
+
+    private var toolbar: some View {
         HStack(spacing: 10) {
             TabStrip(items: tabItems, selection: tabBinding)
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
 
             if controller.tab.isReversible {
                 SegmentedControl(
@@ -42,31 +51,23 @@ struct CodecModuleView: View {
                 ToolButton(title: "反转", symbol: "arrow.triangle.2.circlepath") {
                     controller.direction = controller.direction.toggled
                 }
-            } else {
-                Text("JWT解码")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.orange.opacity(0.95))
+            }
+
+            ToolButton(
+                title: "复制结果",
+                symbol: "doc.on.doc",
+                prominent: true,
+                enabled: controller.canCopy
+            ) {
+                controller.copyPrimaryResult()
             }
         }
-        .frame(height: 26)
     }
 
     private var tabItems: [TabStrip<CodecController.Tab>.Item] {
         CodecController.Tab.allCases.map {
             .init(tab: $0, title: $0.title, badge: $0.badge)
         }
-    }
-
-    private var tabBinding: Binding<CodecController.Tab> {
-        Binding(get: { controller.tab }, set: { controller.tab = $0 })
-    }
-
-    private var directionBinding: Binding<CodecController.Direction> {
-        Binding(get: { controller.direction }, set: { controller.direction = $0 })
-    }
-
-    private var inputBinding: Binding<String> {
-        Binding(get: { controller.input }, set: { controller.input = $0 })
     }
 
     // MARK: - 内容
@@ -82,23 +83,22 @@ struct CodecModuleView: View {
 
     /// URL / Base64 / Unicode 共用两栏：左输入、右输出。
     private var editorPane: some View {
-        VStack(spacing: 8) {
-            HStack(alignment: .top, spacing: 12) {
-                inputColumn
-                ResultBlock(
-                    title: "输出",
-                    meta: outputMeta,
-                    metaTint: controller.isError ? .red : nil,
-                    text: controller.output,
-                    placeholder: outputPlaceholder,
-                    isError: controller.isError,
-                    onCopy: { controller.copyPrimaryResult() }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxHeight: .infinity)
+        HSplitView {
+            inputColumn
+                .frame(minWidth: 300)
+                .padding(.trailing, 12)
 
-            optionsRow
+            ResultBlock(
+                title: "输出",
+                meta: outputMeta,
+                metaTint: controller.isError ? .red : nil,
+                text: controller.output,
+                placeholder: outputPlaceholder,
+                isError: controller.isError,
+                onCopy: { controller.copyPrimaryResult() }
+            )
+            .frame(minWidth: 300)
+            .padding(.leading, 12)
         }
     }
 
@@ -109,7 +109,7 @@ struct CodecModuleView: View {
                     ToolButton(title: "粘贴", symbol: "doc.on.clipboard") {
                         controller.pasteFromClipboard()
                     }
-                    ToolButton(title: "清空") {
+                    ToolButton(title: "清空", enabled: controller.hasInput) {
                         controller.clearInput()
                     }
                 }
@@ -117,13 +117,12 @@ struct CodecModuleView: View {
 
             PlainTextEditor(
                 text: inputBinding,
-                fontSize: 12,
+                fontSize: 12.5,
                 placeholder: inputPlaceholder
             )
             .toolWell()
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
@@ -141,10 +140,10 @@ struct CodecModuleView: View {
                 ))
                 Spacer(minLength: 0)
                 Text(controller.urlComponent ? "组件：/ : ? & 会被转义" : "整串：保留 URL 结构符号")
-                    .font(.system(size: 10))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }
-            .frame(height: 20)
+            .frame(height: 22)
 
         case .base64:
             HStack(spacing: 14) {
@@ -167,10 +166,10 @@ struct CodecModuleView: View {
                 ))
                 Spacer(minLength: 0)
                 Text("解码自动容错")
-                    .font(.system(size: 10))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }
-            .frame(height: 20)
+            .frame(height: 22)
 
         case .unicode:
             HStack(spacing: 12) {
@@ -195,7 +194,7 @@ struct CodecModuleView: View {
                 ))
                 Spacer(minLength: 0)
             }
-            .frame(height: 20)
+            .frame(height: 22)
 
         case .jwt:
             EmptyView()
@@ -205,14 +204,14 @@ struct CodecModuleView: View {
     // MARK: - JWT
 
     private var jwtPane: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 BlockHeader("Token", meta: tokenMeta) {
                     HStack(spacing: 6) {
                         ToolButton(title: "粘贴", symbol: "doc.on.clipboard") {
                             controller.pasteFromClipboard()
                         }
-                        ToolButton(title: "清空") {
+                        ToolButton(title: "清空", enabled: controller.hasInput) {
                             controller.clearInput()
                         }
                     }
@@ -224,10 +223,10 @@ struct CodecModuleView: View {
                     placeholder: inputPlaceholder
                 )
                 .toolWell()
-                .frame(height: 52)
+                .frame(height: 76)
             }
 
-            HStack(alignment: .top, spacing: 12) {
+            HSplitView {
                 ResultBlock(
                     title: "Header",
                     meta: controller.jwt.map { "\($0.headerFieldCount) 字段" },
@@ -238,7 +237,8 @@ struct CodecModuleView: View {
                         controller.copy(controller.jwt?.header ?? "", label: "已复制 header")
                     }
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 300)
+                .padding(.trailing, 12)
 
                 ResultBlock(
                     title: "Payload",
@@ -250,15 +250,29 @@ struct CodecModuleView: View {
                         controller.copy(controller.jwt?.payload ?? "", label: "已复制 payload")
                     }
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 300)
+                .padding(.leading, 12)
             }
-            .frame(maxHeight: .infinity)
         }
     }
 
     private var tokenMeta: String {
         guard let jwt = controller.jwt else { return "3 段" }
         return "3 段 · 签名 \(jwt.signature.count) 字符"
+    }
+
+    // MARK: - 绑定
+
+    private var tabBinding: Binding<CodecController.Tab> {
+        Binding(get: { controller.tab }, set: { controller.tab = $0 })
+    }
+
+    private var directionBinding: Binding<CodecController.Direction> {
+        Binding(get: { controller.direction }, set: { controller.direction = $0 })
+    }
+
+    private var inputBinding: Binding<String> {
+        Binding(get: { controller.input }, set: { controller.input = $0 })
     }
 
     // MARK: - 文案

@@ -24,6 +24,7 @@ final class AppEnvironment: ToolPresenting {
     let translationHistory: TranslationHistory
     let translation: TranslationController
     let json: JSONController
+    let jsonWindow: JSONWindowController
     let quickApps: QuickAppsController
     let systemMonitor: SystemMonitor
     let weather: WeatherStore
@@ -31,7 +32,9 @@ final class AppEnvironment: ToolPresenting {
     let ssh: SSHWindowController
     let sshStore: SSHStore
     let codec: CodecController
+    let codecWindow: CodecWindowController
     let crypto: CryptoController
+    let cryptoWindow: CryptoWindowController
     let imageTools: ImageToolsWindowController
     let colorPicker: ColorPickerController
     private let clipboardMonitor: ClipboardMonitor
@@ -116,9 +119,6 @@ final class AppEnvironment: ToolPresenting {
         self.translationHistory = translationHistory
         self.translation = translation
 
-        let json = JSONController()
-        self.json = json
-
         let quickApps = QuickAppsController(settings: settings)
         self.quickApps = quickApps
 
@@ -136,23 +136,28 @@ final class AppEnvironment: ToolPresenting {
         self.ssh = SSHWindowController(store: sshStore, settings: settings)
 
         // 新增的四个工具。
-        // - 编解码 / 加解密：浮层，输入在卡片内（顶部输入条装不下多行）
+        // - JSON / 编解码 / 加解密：窗口型（工作台），只建模型与窗口控制器，窗口按需构造
         // - 图片工具：常规窗口（要拖拽，浮层的"失焦即收"会毁掉拖到一半的手势）
         // - 取色：动作型，点一下直接进全屏覆盖层
+        let json = JSONController()
+        self.json = json
+        self.jsonWindow = JSONWindowController(model: json)
+
         let codec = CodecController()
-        let crypto = CryptoController()
         self.codec = codec
+        self.codecWindow = CodecWindowController(model: codec)
+
+        let crypto = CryptoController()
         self.crypto = crypto
+        self.cryptoWindow = CryptoWindowController(model: crypto)
+
         self.imageTools = ImageToolsWindowController()
         self.colorPicker = ColorPickerController(screenshot: screenshot, permissions: permissions)
 
         router.register(calculator)
         router.register(clipboard)
         router.register(translation)
-        router.register(json)
         router.register(quickApps)
-        router.register(codec)
-        router.register(crypto)
         router.register(ScreenshotController.Module(controller: screenshot))
         router.settings = settings
         router.presenter = self
@@ -388,6 +393,12 @@ final class AppEnvironment: ToolPresenting {
 
     func openToolWindow(_ tool: ModuleID) {
         switch tool {
+        case .json:
+            jsonWindow.show()
+        case .codec:
+            codecWindow.show()
+        case .crypto:
+            cryptoWindow.show()
         case .ssh:
             openSSHWindow()
         case .imageTools:
@@ -442,17 +453,11 @@ final class AppEnvironment: ToolPresenting {
             return AnyView(TranslationModuleView(controller: translation, router: router))
         case .calculator:
             return AnyView(CalculatorModuleView(controller: calculator, router: router))
-        case .json:
-            return AnyView(JSONModuleView(controller: json, router: router))
         case .quickApps:
             return AnyView(QuickAppsModuleView(controller: quickApps, router: router))
-        case .codec:
-            return AnyView(CodecModuleView(controller: codec, router: router))
-        case .crypto:
-            return AnyView(CryptoModuleView(controller: crypto, router: router))
         // 动作型、组件型、窗口型都没有浮层，理论上到不了这里。
         case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
-             .imageTools, .colorPicker:
+             .json, .codec, .crypto, .imageTools, .colorPicker:
             return AnyView(EmptyView())
         }
     }
@@ -592,15 +597,12 @@ final class AppEnvironment: ToolPresenting {
 
         // 回车 / Esc 在监视器里直接接管，不依赖隐形输入框的 doCommandBy 回调：
         // 焦点一旦被 SwiftUI 的按钮或列表拿走，那条回调就没了，回车会石沉大海。
+        //
+        // 这条通道只服务浮层。工作台窗口（JSON / 编解码 / 加解密）里的编辑器要正常换行，
+        // 由各自的窗口控制器接管组合键，不经过这里。
         switch event.keyCode {
         case 36, 76:
             guard !markedText else { return false }
-            // ⇧↩ 留给卡片内的多行编辑器换行（编解码 / 加解密）。
-            // 这两个工具没有顶部输入条，编辑器自己就是唯一输入源；
-            // 这里截走 ⇧↩ 的话，用户永远打不出第二行。
-            if event.modifierFlags.contains(.shift), router.currentModule?.usesInlineEditor == true {
-                return false
-            }
             return router.handle(.enter)
         case 53:
             guard !markedText else { return false }

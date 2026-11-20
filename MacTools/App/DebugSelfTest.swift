@@ -56,9 +56,9 @@ enum DebugSelfTest {
 
         // 2. 切换工具 = 换窗口（旧窗必须离场）
         let firstPanel = environment.activeWindow
-        router.open(.json)
+        router.open(.translation)
         await settle(0.2)
-        expect("切工具 → level 跟着变", router.level == .module(.json))
+        expect("切工具 → level 跟着变", router.level == .module(.translation))
         expect("切工具 → 旧窗已离场", !firstPanel.isVisible)
         expect("切工具 → 新窗可见", environment.activeWindow.isVisible)
         expect("切工具 → 新窗已换", environment.activeWindow !== firstPanel)
@@ -108,16 +108,47 @@ enum DebugSelfTest {
         await settle(0.25)
 
         // 6. 重复打开同一工具不重建窗口
-        router.open(.json)
+        router.open(.calculator)
         await settle(0.2)
-        let jsonWindow = environment.activeWindow
-        router.open(.json)
-        expect("重复打开同一工具不换窗", environment.activeWindow === jsonWindow)
+        let repeatWindow = environment.activeWindow
+        router.open(.calculator)
+        expect("重复打开同一工具不换窗", environment.activeWindow === repeatWindow)
         _ = router.handle(.escape)
         await settle(0.3)
 
         // 7. 关闭后不留工具窗
         expect("关闭后没有工具窗残留", !(environment.activeWindow is KeyboardHUDPanel))
+
+        // 7a. 编解码 / 加解密：窗口型，且关窗行为各按自己的规矩
+        // 这两个工具从「浮层」搬到「工作台窗口」，最容易漏掉的就是入口链路
+        // （`.window` 必须经 `openToolWindow`）与关窗后的内容策略。
+        expect("编解码是窗口型且从网格可点", ModuleID.codec.presentation == .window && ModuleID.codec.opensPageFromGrid)
+        expect("加解密是窗口型且从网格可点", ModuleID.crypto.presentation == .window && ModuleID.crypto.opensPageFromGrid)
+
+        environment.openToolWindow(.codec)
+        await settle(0.3)
+        expect("编解码开的是常规窗口", environment.codecWindow.windowForTesting?.isVisible == true)
+        expect("编解码窗口有标题栏（不是 HUD 面板）",
+               environment.codecWindow.windowForTesting?.styleMask.contains(.titled) == true)
+        expect("开窗口不改变浮层层级", router.level == .hidden)
+        environment.codec.tab = .base64
+        environment.codec.input = "MacTools"
+        expect("编解码边输边算",
+               environment.codec.output == "TWFjVG9vbHM=",
+               "实际 = \(environment.codec.output)")
+        environment.codecWindow.windowForTesting?.close()
+        await settle(0.3)
+        expect("关窗后编解码内容还在（可反复回来对照）", environment.codec.input == "MacTools")
+
+        environment.openToolWindow(.crypto)
+        await settle(0.3)
+        expect("加解密开的是常规窗口", environment.cryptoWindow.windowForTesting?.isVisible == true)
+        environment.crypto.hashInput = "MacTools"
+        expect("加解密算出摘要", environment.crypto.hashes?.sha256.count == 64)
+        environment.cryptoWindow.windowForTesting?.close()
+        await settle(0.3)
+        expect("关窗即清空加解密内容（密钥不留内存）",
+               environment.crypto.hashInput.isEmpty && environment.crypto.hashes == nil)
 
         // 8. 连开连关 50 次：窗口对象不应堆积（内存由 footprint 另测）
         for _ in 0..<50 {
@@ -601,18 +632,14 @@ enum DebugSelfTest {
             expect("JSON 格式化不应抛错：\(error)", false)
         }
 
-        // 13f. JSON 控制器：回车格式化、按块折叠、离开即清空
-        router.open(.json)
-        await settle(0.12)
-        expect("JSON 进入时为空",
-               environment.json.phase == .input && environment.json.formatted.isEmpty)
-        router.setText("{\"a\":{\"b\":1,\"c\":2}}")
-        await settle(0.1)
-        expect("JSON 回车格式化",
-               router.handle(.enter)
-               && environment.json.phase == .result
-               && environment.json.formatted.contains("\n  \"a\": {"))
-        expect("JSON 可以折叠", !environment.json.foldBlocks.isEmpty)
+        // 13f. JSON 工作台：左栏原文 → 右栏结果，统计与折叠
+        environment.json.clearSource()
+        environment.json.setOutputKind(.pretty)
+        environment.json.updateSource("{\"a\":{\"b\":1,\"c\":2}}")
+        environment.json.refresh()
+        expect("左栏原文进模型", environment.json.source == "{\"a\":{\"b\":1,\"c\":2}}")
+        expect("格式化用 2 空格缩进", environment.json.output.contains("\n  \"a\": {"))
+        expect("格式化结果能折叠", !environment.json.foldBlocks.isEmpty)
         let unfolded = environment.json.displayText
         // 走 UI 的路径：拿到块首所在的显示行，再当成「点了这行行号」
         if let block = environment.json.foldBlocks.last,
@@ -631,44 +658,53 @@ enum DebugSelfTest {
         // 非块首行（某个字段行）不响应
         environment.json.toggleFold(rawLine: 2)
         expect("非块首行点不动", environment.json.collapsedStarts.isEmpty)
-        _ = router.handle(.escape)
-        await settle(0.2)
-        expect("离开 JSON 即清空", environment.json.formatted.isEmpty && environment.json.phase == .input)
+        expect("结构统计含对象与字段",
+               (environment.json.stats?.objects ?? 0) >= 2 && (environment.json.stats?.fields ?? 0) >= 3)
 
-        // 13g. JSON 编辑态：折叠会被强制展开，改完能回写
-        router.open(.json)
-        await settle(0.1)
-        router.setText("{\"a\":{\"b\":1,\"c\":2}}")
-        _ = router.handle(.enter)
-        if let block = environment.json.foldBlocks.first {
-            environment.json.toggleFold(rawLine: block.startLine)
-        }
-        let hadFolds = !environment.json.collapsedStarts.isEmpty
-        environment.json.beginEditing()
-        expect("进编辑态先展开折叠", hadFolds && environment.json.collapsedStarts.isEmpty)
-        if let block = environment.json.foldBlocks.first {
-            environment.json.toggleFold(rawLine: block.startLine)
-        }
-        expect("进编辑态后不再响应折叠", environment.json.collapsedStarts.isEmpty)
-        environment.json.updateEditedText("{\"a\":1}")
-        expect("编辑内容回写结果", environment.json.formatted == "{\"a\":1}")
-        environment.json.commitEdit()
-        expect("提交后退出编辑态", !environment.json.isEditing && environment.json.errorMessage == nil)
-        environment.json.beginEditing()
-        environment.json.updateEditedText("{\"a\":")
-        environment.json.commitEdit()
-        expect("非法内容只提示不丢弃",
-               environment.json.errorMessage != nil && environment.json.formatted == "{\"a\":")
-        _ = router.handle(.escape)
-        await settle(0.2)
+        // 13g. 压缩 / 去除转义 / 生成 Java 与 Python
+        environment.json.setOutputKind(.minified)
+        expect("压缩成单行", !environment.json.output.contains("\n"))
+        environment.json.setOutputKind(.pretty)
+
+        environment.json.updateSource("\"{\\\"a\\\":1}\"")
+        environment.json.unescapeInPlace()
+        expect("去除转义后原文成为可解析 JSON", environment.json.source == "{\"a\":1}")
+        expect("去除转义后右栏同步更新", environment.json.output.contains("\"a\": 1"))
+
+        environment.json.clearSource()
+        environment.json.updateSource(JSONController.sample)
+        environment.json.setOutputKind(.java)
+        expect("Java 顶层类名跟随根类型名", environment.json.output.contains("public class Root {"))
+        expect("Java 嵌套对象生成静态类", environment.json.output.contains("public static class Owner {"))
+        expect("Java 对象数组用 List", environment.json.output.contains("List<Item>"))
+        expect("Java 默认生成存取器", environment.json.output.contains("public String getName()"))
+        environment.json.javaGetters = false
+        expect("关掉 getter 后只剩字段", !environment.json.output.contains("public String getName()"))
+
+        environment.json.setOutputKind(.python)
+        expect("Python 输出 dataclass",
+               environment.json.output.contains("@dataclass")
+               && environment.json.output.contains("class Root:"))
+        expect("Python 对象数组元素类型", environment.json.output.contains("items: List[Item]"))
+        expect("Python null 字段是 Optional", environment.json.output.contains("Optional[Any]"))
+
+        let outputBeforeBadInput = environment.json.output
+        environment.json.updateSource("{\"a\":")
+        environment.json.refresh()
+        expect("非法 JSON 报错但保留上一次结果",
+               environment.json.errorMessage != nil && environment.json.output == outputBeforeBadInput)
 
         // 13h. 行号栏点击：走真实 mouseDown 的命中路径（坐标换算最容易出错的地方）
-        router.open(.json)
-        await settle(0.15)
-        router.setText("{\"a\":{\"b\":1,\"c\":2}}")
-        _ = router.handle(.enter)
-        await settle(0.3)
-        if let ruler = findRuler(in: environment.activeWindow.contentView),
+        environment.json.clearSource()
+        environment.json.setOutputKind(.pretty)
+        environment.json.updateSource("{\"a\":{\"b\":1,\"c\":2}}")
+        environment.json.refresh()
+        environment.jsonWindow.show()
+        await settle(0.5)
+        let jsonWindow = environment.jsonWindow.windowForTesting
+        expect("JSON 窗口已建出来", jsonWindow != nil)
+        if let window = jsonWindow,
+           let ruler = findRuler(in: window.contentView),
            let y = ruler.debugLineCenterY(1) {
             // 第 1 显示行 = `"a": {`，正是内层块首
             func clickRuler(at y: CGFloat) {
@@ -678,7 +714,7 @@ enum DebugSelfTest {
                     location: point,
                     modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: environment.activeWindow.windowNumber,
+                    windowNumber: window.windowNumber,
                     context: nil,
                     eventNumber: 1,
                     clickCount: 1,
@@ -705,10 +741,11 @@ enum DebugSelfTest {
                 expect("点字段行不折叠", environment.json.collapsedStarts.isEmpty)
             }
         } else {
-            expect("能在面板里找到行号栏", false)
+            expect("能在 JSON 窗口里找到行号栏", false)
         }
-        _ = router.handle(.escape)
-        await settle(0.2)
+        jsonWindow?.close()
+        await settle(0.25)
+        expect("JSON 关窗后窗口引用已释放", environment.jsonWindow.windowForTesting == nil)
 
         // 14. 历史上限与 FIFO（内存库，不污染真实数据）
         if let tempDB = try? AppDatabase.inMemory() {

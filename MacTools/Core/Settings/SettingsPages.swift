@@ -593,13 +593,16 @@ struct ToolShortcutSettingsView: View {
 
     private var settings: SettingsStore { environment.settings }
 
-    /// 只列出"真的有浮层入口"的工具。
+    /// 只列出真的有浮层入口的工具。
     ///
     /// 单看 `presentation == .page` 不够：快捷应用虽然还有浮层代码，但已经没有任何入口进得去
     /// （宫格内点击不再跳页），再给它一排快捷键只会让用户多一个按了没反应的设置。
     /// 所以这里以 `HotkeyManager.Action(module:)` 为准 —— 能不能绑，由热键层说了算。
+    /// 窗口型（JSON / 编解码 / 加解密 / SSH / 图片工具）不在这组：它们列在下面的「独立窗口」。
     private var pageTools: [ModuleID] {
-        ModuleID.allCases.filter { HotkeyManager.Action(module: $0) != nil }
+        ModuleID.allCases.filter {
+            $0.presentation == .page && HotkeyManager.Action(module: $0) != nil
+        }
     }
 
     var body: some View {
@@ -615,9 +618,24 @@ struct ToolShortcutSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            // SSH 是独立窗口（不是浮层），但它同样需要一个全局入口 ——
-            // 以前这一行只在 SSH 设置页里"只读展示"，用户改不了，还得猜该去哪页。
+            // 窗口型工具不是浮层，但同样需要全局入口 ——
+            // 以前 SSH 这一行只在 SSH 设置页里"只读展示"，用户改不了，还得猜该去哪页。
             Section("独立窗口") {
+                row(
+                    module: .json,
+                    action: .json,
+                    note: "打开 JSON 工作台（格式化 · 转 Java / Python）"
+                )
+                row(
+                    module: .codec,
+                    action: .codec,
+                    note: "打开编解码窗口（URL / Base64 / Unicode / JWT）"
+                )
+                row(
+                    module: .crypto,
+                    action: .crypto,
+                    note: "打开加解密窗口（摘要 / AES / RSA）"
+                )
                 row(
                     module: .ssh,
                     action: .ssh,
