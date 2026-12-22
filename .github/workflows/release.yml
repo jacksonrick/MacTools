@@ -75,26 +75,36 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          set -euo pipefail
+          set -eo pipefail
+          # push 事件下 inputs.tag 可能为 null（未注入成环境变量），统一兜底成空串
+          REF_TYPE="${REF_TYPE:-}"
+          REF_NAME="${REF_NAME:-}"
+          INPUT_TAG="${INPUT_TAG:-}"
+          RUN_NUMBER="${RUN_NUMBER:-0}"
           TAG=""
           if [[ "$REF_TYPE" == "tag" ]]; then
             TAG="$REF_NAME"
-          else
+          elif [[ -n "$INPUT_TAG" ]]; then
             TAG="$INPUT_TAG"
           fi
           if [[ -n "$TAG" ]]; then
-            case "$TAG" in
-              v*) ;;
-              *) echo "::error title=tag 格式错误::发版 tag 需以 v 开头（例如 v1.0.0），收到：$TAG"; exit 1 ;;
-            esac
+            if [[ "$TAG" != v* ]]; then
+              echo "::error title=tag 格式错误::发版 tag 需以 v 开头（例如 v1.0.0），收到：${TAG}"
+              exit 1
+            fi
             VERSION="${TAG#v}"
           else
             # 手动只构建不发版：用工程里现有的 MARKETING_VERSION
-            VERSION=$(grep -m1 'MARKETING_VERSION = ' MacTools.xcodeproj/project.pbxproj \
-              | sed -E 's/.*MARKETING_VERSION = ([^;]+);/\1/' | tr -d '[:space:]')
+            VERSION=$(sed -nE 's/.*MARKETING_VERSION = ([^;]+);.*/\1/p' MacTools.xcodeproj/project.pbxproj \
+              | head -1 | tr -d '[:space:]')
           fi
-          BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
+          if [[ -z "$VERSION" ]]; then
+            echo "::error title=版本号解析失败::ref_type=${REF_TYPE} ref_name=${REF_NAME} input_tag=${INPUT_TAG}"
+            exit 1
+          fi
+          BUILD_NUMBER="$RUN_NUMBER"
           DMG="MacTools-${VERSION}-arm64.dmg"
           {
             echo "tag=$TAG"
@@ -103,6 +113,7 @@ jobs:
             echo "dmg=$DMG"
           } >> "$GITHUB_OUTPUT"
           echo "版本：$VERSION（build $BUILD_NUMBER），tag：${TAG:-无}，产物：$DMG"
+          echo "::notice title=发版参数::ref_type=${REF_TYPE} ref_name=${REF_NAME} tag=${TAG:-无} version=${VERSION} build=${BUILD_NUMBER}"
 
       - name: 缓存 SPM 依赖
         uses: actions/cache@v4
