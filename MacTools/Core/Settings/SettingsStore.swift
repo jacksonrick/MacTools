@@ -45,7 +45,12 @@ final class SettingsStore {
     enum Key {
         static let maxClips = "clip.maxClips"
         static let displayCount = "clip.displayCount"
-        static let maxClipBytes = "clip.maxClipBytes"
+        /// 单条最多**字符**数（旧版是 `clip.maxClipBytes`，按字节算，已废弃）。
+        static let maxClipChars = "clip.maxClipChars"
+        /// 单条最少字符数，0 = 不限制。
+        static let minClipChars = "clip.minClipChars"
+        /// 旧版"单条最大字节"的键，只在搬迁 / 清理老存档时用到，不再被读取。
+        static let legacyMaxClipBytes = "clip.maxClipBytes"
         static let hotkeys = "hud.hotkeys"
         /// 旧版的工具条顺序，仅用于把老用户的排列迁移到网格布局。
         static let moduleOrder = "hud.moduleOrder"
@@ -74,6 +79,8 @@ final class SettingsStore {
         /// GeoAPI 返回的**纯城市名**（"上海"，不含省份）。网格右下角只放得下这个，
         /// 带省份的 `resolvedLabel` 是给设置页看的。
         static let weatherResolvedName = "weather.resolvedName"
+        /// 省 + 市全称（"安徽省合肥市"），天气窗口标题用。
+        static let weatherResolvedDisplay = "weather.resolvedDisplay"
         static let weatherResolvedCity = "weather.resolvedCity"
         /// 最后一次成功的天气快照（冷启动先显示它，避免一上来是 "—°"）。
         static let weatherSnapshot = "weather.snapshot"
@@ -83,22 +90,29 @@ final class SettingsStore {
         static let sshAutoAcceptHostKey = "ssh.autoAcceptHostKey"
     }
 
-    /// 剪贴板上限：最多 500 条、单条最多 256 KB。
+    /// 剪贴板上限：最多 500 条、单条最多 5000 字符、最少 0（不限制）到 9。
     ///
-    /// 500 条 × 256 KB 是这两个滑杆的物理边界：再往上滑，库文件的体积和
-    /// 全量 FTS 索引的写入开销都不划算（而且历史本来就是"最近用过的东西"，
-    /// 翻到第 500 条以外的概率极低）。
+    /// 单条为什么改成"字符"而不是字节：字节是给人看的"大小"，而这个设置管的是
+    /// "多长的一段文字值得进历史"。按字节算，同一个 100 KB 上限下中文只能存三万字，
+    /// 英文能存十万字 —— 用户拖滑杆时根本推不出自己会看到什么。按字符算，中英一致。
+    ///
+    /// 5000 字符 ≈ 一篇长文；再往上（整篇日志 / 整份代码）复制一次就是几 MB 的
+    /// 单行数据，FTS 索引与列表预览都不划算。10 是下限：再小等于把剪贴板关了。
     static let defaultsRange = (
         maxClips: 100...500,
         displayCount: 10...100,
-        maxClipBytes: 8 * 1024...(256 * 1024)
+        maxClipChars: 10...5000,
+        minClipChars: 0...9
     )
+    /// 单条最多字符数的默认值（正好落在 10 的档位上）。
+    static let defaultMaxClipChars = 1000
+    /// 最少字符数默认 0 = 不限制：默认行为必须是"什么都不改"，否则用户会莫名其妙丢东西。
+    static let defaultMinClipChars = 0
 
     /// 条数滑杆的步长（100–500 之间分 9 档，太少会跳得难受）。
     static let maxClipsStep = 50
-    /// 单条字节滑杆的步长。4 KB 一档：上限 256 KB 和默认的 100 KB 都正好落在档位上
-    /// （10 KB 的步长到不了 256，8 KB 的步长又踩不到 100）。
-    static let maxClipBytesStep = 4 * 1024
+    /// 单条字符数滑杆的步长。10 一档：10–5000 共 500 档，拖起来不跳，默认的 1000 正好踩在档位上。
+    static let maxClipCharsStep = 10
 
     /// 功能在网格里的默认顺序（= 声明顺序）。
     static var defaultOrder: [ModuleID] { ModuleID.allCases }
@@ -149,8 +163,8 @@ final class SettingsStore {
 
     /// 剪贴板存储上限下调后立即触发淘汰。
     @ObservationIgnored var onMaxClipsReduced: ((Int) -> Void)?
-    /// 单条最大字节变化（不回溯删除已有数据）。
-    @ObservationIgnored var onMaxClipBytesChanged: ((Int) -> Void)?
+    /// 单条长度阈值（最多 / 最少字符数）变化：只影响后续写入，不回溯删除已有数据。
+    @ObservationIgnored var onClipLengthLimitsChanged: ((Int, Int) -> Void)?
     /// 网格布局变化（行数可能变了，窗口高度要跟着调）。
     @ObservationIgnored var onIslandLayoutChanged: ((Int) -> Void)?
     /// 菜单栏图标样式变化：`NSStatusItem` 不会自己重读设置，必须显式刷新。
@@ -174,12 +188,23 @@ final class SettingsStore {
         }
     }
 
-    var maxClipBytes: Int {
+    /// 单条最多字符数。
+    var maxClipChars: Int {
         didSet {
-            persist(Key.maxClipBytes) { [database, maxClipBytes] in
-                database.setInt(maxClipBytes, forKey: Key.maxClipBytes)
+            persist(Key.maxClipChars) { [database, maxClipChars] in
+                database.setInt(maxClipChars, forKey: Key.maxClipChars)
             }
-            onMaxClipBytesChanged?(maxClipBytes)
+            onClipLengthLimitsChanged?(maxClipChars, minClipChars)
+        }
+    }
+
+    /// 单条最少字符数，0 = 不限制。
+    var minClipChars: Int {
+        didSet {
+            persist(Key.minClipChars) { [database, minClipChars] in
+                database.setInt(minClipChars, forKey: Key.minClipChars)
+            }
+            onClipLengthLimitsChanged?(maxClipChars, minClipChars)
         }
     }
 
@@ -324,6 +349,15 @@ final class SettingsStore {
         }
     }
 
+    /// GeoAPI 给的省 + 市全称（"安徽省合肥市"）。只填 LocationID 时为空。
+    var weatherResolvedDisplay: String {
+        didSet {
+            persist(Key.weatherResolvedDisplay) { [database, weatherResolvedDisplay] in
+                database.setString(weatherResolvedDisplay, forKey: Key.weatherResolvedDisplay)
+            }
+        }
+    }
+
     /// 上一次解析时用的城市名。和 `weatherCity` 不一致就说明换了城市，需要重新解析。
     var weatherResolvedCity: String {
         didSet {
@@ -397,8 +431,16 @@ final class SettingsStore {
         let savedDisplay = database.int(forKey: Key.displayCount) ?? 50
         displayCount = min(max(savedDisplay, Self.defaultsRange.displayCount.lowerBound), Self.defaultsRange.displayCount.upperBound)
 
-        let savedBytes = database.int(forKey: Key.maxClipBytes) ?? 100 * 1024
-        maxClipBytes = min(max(savedBytes, Self.defaultsRange.maxClipBytes.lowerBound), Self.defaultsRange.maxClipBytes.upperBound)
+        // 单条长度：旧版按字节存（100 KB 之类），和现在的"字符数"不是一套刻度，
+        // 不能直接换算，所以旧键只做清理、不参与取值 —— 老用户回到默认的 1000 字符，
+        // 和原来的 100 KB 在体感上差不多（1000 个中文字 ≈ 3 KB）。
+        database.removeValue(forKey: Key.legacyMaxClipBytes)
+        let savedChars = database.int(forKey: Key.maxClipChars) ?? Self.defaultMaxClipChars
+        maxClipChars = min(max(savedChars, Self.defaultsRange.maxClipChars.lowerBound),
+                           Self.defaultsRange.maxClipChars.upperBound)
+        let savedMinChars = database.int(forKey: Key.minClipChars) ?? Self.defaultMinClipChars
+        minClipChars = min(max(savedMinChars, Self.defaultsRange.minClipChars.lowerBound),
+                           Self.defaultsRange.minClipChars.upperBound)
 
         let legacyOrder = Self.loadModuleOrder(from: database)
         islandLayout = Self.loadIslandLayout(from: database, legacyOrder: legacyOrder)
@@ -430,6 +472,7 @@ final class SettingsStore {
         weatherResolvedID = database.string(forKey: Key.weatherResolvedID) ?? ""
         weatherResolvedLabel = database.string(forKey: Key.weatherResolvedLabel) ?? ""
         weatherResolvedName = database.string(forKey: Key.weatherResolvedName) ?? ""
+        weatherResolvedDisplay = database.string(forKey: Key.weatherResolvedDisplay) ?? ""
         weatherResolvedCity = database.string(forKey: Key.weatherResolvedCity) ?? ""
 
         launchAtLogin = database.bool(forKey: Key.launchAtLogin) ?? false
@@ -477,15 +520,20 @@ final class SettingsStore {
         displayCount = min(max(value, Self.defaultsRange.displayCount.lowerBound), upper)
     }
 
-    func setMaxClipBytes(_ value: Int) {
-        let step = Self.maxClipBytesStep
-        let lower = Self.defaultsRange.maxClipBytes.lowerBound
-        let upper = Self.defaultsRange.maxClipBytes.upperBound
-        // 先夹再取整：取整会往下抹一档，不夹的话 3 MB 会抹成 3 MB（没变），
-        // 夹过之后最多只差半个步长，末位永远能落到 256 KB。
+    /// 单条最多字符数：先夹再取整（取整会往下抹一档，不夹的话拖到最右端会差一档）。
+    func setMaxClipChars(_ value: Int) {
+        let step = Self.maxClipCharsStep
+        let lower = Self.defaultsRange.maxClipChars.lowerBound
+        let upper = Self.defaultsRange.maxClipChars.upperBound
         let clamped = min(max(value, lower), upper)
         let snapped = clamped == upper ? upper : (clamped / step) * step
-        maxClipBytes = min(max(snapped, lower), upper)
+        maxClipChars = min(max(snapped, lower), upper)
+    }
+
+    /// 单条最少字符数：0 = 不限制。
+    func setMinClipChars(_ value: Int) {
+        minClipChars = min(max(value, Self.defaultsRange.minClipChars.lowerBound),
+                           Self.defaultsRange.minClipChars.upperBound)
     }
 
     // MARK: - 持久化
@@ -542,29 +590,50 @@ final class SettingsStore {
     /// - 2 = 日历 3×2 → 3×3
     /// - 3 = 日历 3×3 → 2×2
     /// - 4 = 网格 8 列 → 7 列
+    /// - 5 = JSON / 编解码 / 加解密 → 一个「开发工具」图标（占原 JSON 的位置）
     ///
     /// 前两次只是"格子变大变小"，落位按新尺寸重排后再 `compact()` 上提就能把洞填掉。
     /// 第 4 次是**列数**变了：8 列下的落位在 7 列里可能越界、也可能在第 6 列留一条孤零零的洞，
-    /// 而 `compact()` 只上提不左移，修不了 —— 所以这次直接按用户现有的工具顺序重排一遍。
-    private static let islandLayoutVersion = 4
+    /// 而 `compact()` 只上提不左移，修不了 —— 所以第 4 次直接按用户现有的工具顺序重排一遍。
+    /// 第 5 次只删三格、补一格：其他工具的落位一律不动，开发工具直接继承原 JSON 的坐标。
+    private static let islandLayoutVersion = 5
 
     private static func loadIslandLayout(from database: AppDatabase, legacyOrder: [ModuleID]) -> IslandLayout {
+        let storedData = database.data(forKey: Key.islandLayout)
+        let stored = storedData.flatMap { try? JSONDecoder().decode(IslandLayout.self, from: $0) }
+
         var layout: IslandLayout
-        if let data = database.data(forKey: Key.islandLayout),
-           let stored = try? JSONDecoder().decode(IslandLayout.self, from: data) {
+        if let stored {
             layout = stored
         } else {
             layout = .makeDefault(order: legacyOrder)
         }
+
+        let savedVersion = database.int(forKey: Key.islandLayoutVersion) ?? 1
+
+        // 第 4 次迁移（列数 8 → 7）：按新列数重排。只对还在更老版本的存档有意义。
+        if stored != nil, savedVersion < 4 {
+            layout = .makeDefault(order: layout.modules.isEmpty ? legacyOrder : layout.modules)
+        }
+
+        // 第 5 次迁移：老存档里的 json / codec / crypto 已在解码时被逐项丢弃，
+        // 这里只负责把开发工具放到原 JSON 的坐标上。
+        if let storedData, stored != nil, savedVersion < 5,
+           let legacySpot = legacyPlacement(of: "json", in: storedData) {
+            if !layout.modules.contains(.devTools) {
+                layout.placeFirstFree(.devTools)
+            }
+            if layout.canPlace(.devTools, col: legacySpot.col, row: legacySpot.row) {
+                layout.move(.devTools, toCol: legacySpot.col, row: legacySpot.row)
+            }
+        }
+
         // 新版本新增的工具必须补进来，否则入口直接消失。
         layout.ensureAllModules()
 
-        let savedVersion = database.int(forKey: Key.islandLayoutVersion) ?? 1
+        // 迁移结果立刻写回：否则下次启动读到的还是旧存档，
+        // 而版本号已经是新的，那个洞就再也填不掉了。
         if savedVersion < Self.islandLayoutVersion {
-            // 顺序（数组顺序）是用户排的，保留；落位按新列数重算。
-            layout = .makeDefault(order: layout.modules.isEmpty ? legacyOrder : layout.modules)
-            // 重排后的落位要立刻写回去：否则下次启动读到还是旧落位，
-            // 而版本号已经是新的，那个洞就再也填不掉了。
             if let data = try? JSONEncoder().encode(layout) {
                 database.setData(data, forKey: Key.islandLayout)
             }
@@ -575,6 +644,20 @@ final class SettingsStore {
             database.setBool(true, forKey: Key.islandMigrated)
         }
         return layout
+    }
+
+    /// 旧存档里某个模块（按 rawValue 找）的落位。迁移时用来继承坐标。
+    private struct LegacyStoredPlacement: Decodable {
+        let module: String
+        let col: Int
+        let row: Int
+    }
+
+    private static func legacyPlacement(of moduleRawValue: String, in data: Data) -> (col: Int, row: Int)? {
+        struct RawLayout: Decodable { let placements: [LegacyStoredPlacement] }
+        guard let raw = try? JSONDecoder().decode(RawLayout.self, from: data),
+              let spot = raw.placements.first(where: { $0.module == moduleRawValue }) else { return nil }
+        return (spot.col, spot.row)
     }
 
     private static func loadQuickApps(from database: AppDatabase) -> [String] {

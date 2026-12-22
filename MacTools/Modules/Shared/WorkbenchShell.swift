@@ -10,38 +10,35 @@ enum WorkbenchTone {
     case notice
 }
 
-/// 工作台窗口的外壳：工具栏 / 分栏内容 / 底部状态行。
+/// 工作台窗口的外壳：头部（各工具自己给，开发工具是一级 + 二级标签行）/ 内容区 / 底部状态行。
 ///
-/// JSON / 编解码 / 加解密三扇窗口是同一类东西（顶部切页与选项、中间工作区、底部说状态），
-/// 如果各写各的，三处的分隔线透明度、状态行高度、错误色都会慢慢分叉。
-/// 这里只固定骨架，工具栏与工作区由各模块自己给。
-struct WorkbenchShell<Toolbar: View, Content: View>: View {
+/// 开发工具窗口是三个工具聚合后的唯一工作台：顶部两行标签、中间各自的工作区、
+/// 底部说状态。这里固定骨架（分隔线透明度、状态行高度、错误色），头部与工作区由调用方给。
+struct WorkbenchShell<Header: View, Content: View>: View {
 
     let status: String
     var tone: WorkbenchTone = .normal
     let hint: String
-    private let toolbar: () -> Toolbar
+    private let header: () -> Header
     private let content: () -> Content
 
     init(
         status: String,
         tone: WorkbenchTone = .normal,
         hint: String,
-        @ViewBuilder toolbar: @escaping () -> Toolbar,
+        @ViewBuilder header: @escaping () -> Header,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.status = status
         self.tone = tone
         self.hint = hint
-        self.toolbar = toolbar
+        self.header = header
         self.content = content
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar()
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+            header()
 
             Divider().opacity(0.6)
 

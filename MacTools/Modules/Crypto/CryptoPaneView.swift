@@ -1,89 +1,18 @@
 import SwiftUI
 
-/// 加解密工作台：顶部三页与选项，中间按页展开（摘要四行 / AES 两栏 / RSA 密钥与结果）。
+/// 加解密的二级内容：按当前页签展开（摘要四行 / AES 两栏 / RSA 密钥与结果）。
 ///
-/// 窗口化带来的实际好处是 RSA 那一页：公钥、明文、密文以前挤在 430pt 高里，
-/// 三块各自只能分到六十来点，长密钥得滚着看。
-struct CryptoWorkbenchView: View {
+/// 顶部标签与模式切换 / 复制按钮在外层的开发工具窗口；这里只管当前页的内容。
+struct CryptoPaneView: View {
     let controller: CryptoController
 
     var body: some View {
-        WorkbenchShell(
-            status: controller.statusText,
-            tone: statusTone,
-            hint: controller.hintText
-        ) {
-            toolbar
-        } content: {
-            VStack(spacing: 10) {
-                pane
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+        VStack(spacing: 10) {
+            pane
         }
-    }
-
-    private var statusTone: WorkbenchTone {
-        if controller.isError { return .warning }
-        return controller.toast == nil ? .normal : .notice
-    }
-
-    // MARK: - 工具栏
-
-    private var toolbar: some View {
-        HStack(spacing: 12) {
-            TabStrip(items: tabItems, selection: tabBinding)
-            Spacer(minLength: 8)
-            headerControls
-            ToolButton(
-                title: "复制结果",
-                symbol: "doc.on.doc",
-                prominent: true,
-                enabled: controller.canCopy
-            ) {
-                controller.copyPrimary()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var headerControls: some View {
-        switch controller.tab {
-        case .hash:
-            ToggleChip(title: "大写", isOn: Binding(
-                get: { controller.hashUppercase },
-                set: { controller.hashUppercase = $0 }
-            ))
-        case .aes:
-            SegmentedControl(
-                options: [
-                    .init(value: true, title: "加密"),
-                    .init(value: false, title: "解密"),
-                ],
-                selection: Binding(
-                    get: { controller.aesIsEncrypting },
-                    set: { controller.aesIsEncrypting = $0 }
-                )
-            )
-        case .rsa:
-            SegmentedControl(
-                options: CryptoController.RSAMode.allCases.map { .init(value: $0, title: $0.title) },
-                selection: Binding(
-                    get: { controller.rsaMode },
-                    set: { controller.rsaMode = $0 }
-                )
-            )
-        }
-    }
-
-    private var tabItems: [TabStrip<CryptoController.Tab>.Item] {
-        CryptoController.Tab.allCases.map {
-            .init(tab: $0, title: $0.title, badge: $0.badge)
-        }
-    }
-
-    private var tabBinding: Binding<CryptoController.Tab> {
-        Binding(get: { controller.tab }, set: { controller.tab = $0 })
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     // MARK: - 内容
@@ -100,7 +29,7 @@ struct CryptoWorkbenchView: View {
     // MARK: - 摘要
 
     private var hashPane: some View {
-        VStack(spacing: 10) {
+        HSplitView {
             VStack(alignment: .leading, spacing: 6) {
                 BlockHeader("原文", meta: "\(controller.hashInput.count) 字符") {
                     HStack(spacing: 6) {
@@ -119,36 +48,55 @@ struct CryptoWorkbenchView: View {
                     placeholder: "输入或粘贴原文"
                 )
                 .toolWell()
-                .frame(minHeight: 96, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(minWidth: 280)
+            .padding(.trailing, 12)
 
-            VStack(spacing: 4) {
-                hashRow("MD5", controller.hashes?.md5, length: 32)
-                hashRow("SHA-1", controller.hashes?.sha1, length: 40)
-                hashRow("SHA-256", controller.hashes?.sha256, length: 64)
-                hashRow("SHA-512", controller.hashes?.sha512, length: 128)
+            VStack(alignment: .leading, spacing: 6) {
+                BlockHeader("摘要")
+
+                VStack(alignment: .leading, spacing: 0) {
+                    hashRow("MD5", controller.hashes?.md5, length: 32)
+                    Divider().opacity(0.35)
+                    hashRow("SHA-1", controller.hashes?.sha1, length: 40)
+                    Divider().opacity(0.35)
+                    hashRow("SHA-256", controller.hashes?.sha256, length: 64)
+                    Divider().opacity(0.35)
+                    hashRow("SHA-512", controller.hashes?.sha512, length: 128)
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .toolWell()
+
+                Spacer(minLength: 0)
             }
+            .frame(minWidth: 320)
+            .padding(.leading, 12)
         }
     }
 
     private func hashRow(_ name: String, _ value: String?, length: Int) -> some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             Text(name)
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .frame(width: 52, alignment: .leading)
+                .padding(.top, 1)
 
+            // 摘要整串换行显示，不省略中间：SHA-512 是 128 个字符，在窄一点的窗口里
+            // 折成两三行也比截断更好核对。
             Text(value ?? "—")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(value == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.primary.opacity(0.88)))
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Text("\(length)")
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.quaternary)
                 .frame(width: 24, alignment: .trailing)
+                .padding(.top, 1)
 
             CopyIconButton {
                 controller.copy(value ?? "", label: "已复制 \(name)")
@@ -156,15 +104,8 @@ struct CryptoWorkbenchView: View {
             .opacity(value == nil ? 0.3 : 1)
             .disabled(value == nil)
         }
-        .frame(height: 26)
-        .padding(.horizontal, 8)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.03))
-        }
-        // SHA-512 一行放不下 128 个字符，值会被中间省略。
-        // 悬停补一个完整值，否则想核对一眼就得先复制出去。
-        .help(value ?? "")
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 
     // MARK: - AES
@@ -495,5 +436,54 @@ struct CryptoWorkbenchView: View {
             }
         }
         .frame(height: 24)
+    }
+}
+
+/// 加解密页的模式 / 选项 / 复制，放在开发工具窗口二级标签行的右侧。
+struct CryptoPaneControls: View {
+    let controller: CryptoController
+
+    var body: some View {
+        HStack(spacing: 12) {
+            headerControls
+            ToolButton(
+                title: "复制结果",
+                symbol: "doc.on.doc",
+                prominent: true,
+                enabled: controller.canCopy
+            ) {
+                controller.copyPrimary()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var headerControls: some View {
+        switch controller.tab {
+        case .hash:
+            ToggleChip(title: "大写", isOn: Binding(
+                get: { controller.hashUppercase },
+                set: { controller.hashUppercase = $0 }
+            ))
+        case .aes:
+            SegmentedControl(
+                options: [
+                    .init(value: true, title: "加密"),
+                    .init(value: false, title: "解密"),
+                ],
+                selection: Binding(
+                    get: { controller.aesIsEncrypting },
+                    set: { controller.aesIsEncrypting = $0 }
+                )
+            )
+        case .rsa:
+            SegmentedControl(
+                options: CryptoController.RSAMode.allCases.map { .init(value: $0, title: $0.title) },
+                selection: Binding(
+                    get: { controller.rsaMode },
+                    set: { controller.rsaMode = $0 }
+                )
+            )
+        }
     }
 }

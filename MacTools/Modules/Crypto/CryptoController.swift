@@ -32,13 +32,6 @@ final class CryptoController {
             }
         }
 
-        var badge: String {
-            switch self {
-            case .hash: "⌘1"
-            case .aes: "⌘2"
-            case .rsa: "⌘3"
-            }
-        }
     }
 
     enum RSAMode: String, CaseIterable, Identifiable {
@@ -142,9 +135,9 @@ final class CryptoController {
     var hintText: String {
         switch tab {
         case .hash:
-            "⌘1–3 切换 · ⌘⇧C 复制 SHA-256"
+            "⌘⇧C 复制 SHA-256"
         case .aes, .rsa:
-            "⌘1–3 切换 · ⌘⇧C 复制"
+            "⌘⇧C 复制"
         }
     }
 
@@ -178,17 +171,9 @@ final class CryptoController {
 
     // MARK: - 窗口内按键
 
-    /// 由 `CryptoWindowController` 的局部监视器转发进来。
-    func handle(_ key: HUDKey) -> Bool {
+    /// 由开发工具窗口的局部监视器转发进来（页签切换不绑快捷键）。
+    func handleAction(_ key: HUDKey) -> Bool {
         switch key {
-        case .command(let character):
-            switch character {
-            case "1": tab = .hash; return true
-            case "2": tab = .aes; return true
-            case "3": tab = .rsa; return true
-            default: return false
-            }
-
         case .commandShift(let character):
             guard character == "c" else { return false }
             copyPrimary()
@@ -201,9 +186,10 @@ final class CryptoController {
 
     /// 关窗时调用：密钥、明文、中间结果一个都不留在内存里。
     ///
-    /// 页签也回到「摘要」：下次开窗看到的是一张干净的白纸，
+    /// 内部页签也回到「摘要」、选项回到默认：下次开窗看到的是一张干净的白纸，
     /// 而不是上次那页填了一半的 AES 表单（密钥已清空，却像是还能接着用）。
-    func clearSensitiveContent() {
+    /// 一级标签（加解密）停在哪由 `DevToolsController` 记着，不在这里改。
+    func reset() {
         tab = .hash
         clearEverything()
         toastTask?.cancel()

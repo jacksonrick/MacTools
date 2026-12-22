@@ -24,17 +24,17 @@ final class AppEnvironment: ToolPresenting {
     let translationHistory: TranslationHistory
     let translation: TranslationController
     let json: JSONController
-    let jsonWindow: JSONWindowController
+    let devTools: DevToolsController
+    let devToolsWindow: DevToolsWindowController
     let quickApps: QuickAppsController
     let systemMonitor: SystemMonitor
     let weather: WeatherStore
+    let weatherWindow: WeatherWindowController
     let screenshot: ScreenshotController
     let ssh: SSHWindowController
     let sshStore: SSHStore
     let codec: CodecController
-    let codecWindow: CodecWindowController
     let crypto: CryptoController
-    let cryptoWindow: CryptoWindowController
     let imageTools: ImageToolsWindowController
     let colorPicker: ColorPickerController
     private let clipboardMonitor: ClipboardMonitor
@@ -96,7 +96,11 @@ final class AppEnvironment: ToolPresenting {
         self.calculationHistory = calculationHistory
         self.calculator = calculator
 
-        let clipboardLimits = ClipboardLimits(maxBytes: settings.maxClipBytes, maxClips: settings.maxClips)
+        let clipboardLimits = ClipboardLimits(
+            maxChars: settings.maxClipChars,
+            minChars: settings.minClipChars,
+            maxClips: settings.maxClips
+        )
         let clipboardStore = ClipboardStore(database: database, limits: clipboardLimits)
         let clipboard = ClipboardController(store: clipboardStore, settings: settings)
         let clipboardMonitor = ClipboardMonitor(
@@ -125,6 +129,7 @@ final class AppEnvironment: ToolPresenting {
         self.systemMonitor = SystemMonitor(settings: settings)
         let weather = WeatherStore(settings: settings, database: database)
         self.weather = weather
+        self.weatherWindow = WeatherWindowController(store: weather)
 
         let screenshot = ScreenshotController(settings: settings, permissions: permissions)
         self.screenshot = screenshot
@@ -135,21 +140,19 @@ final class AppEnvironment: ToolPresenting {
         self.sshStore = sshStore
         self.ssh = SSHWindowController(store: sshStore, settings: settings)
 
-        // 新增的四个工具。
-        // - JSON / 编解码 / 加解密：窗口型（工作台），只建模型与窗口控制器，窗口按需构造
+        // 开发工具：JSON / 编解码 / 加解密聚合在一扇窗口里，只建子模型与聚合控制器，
+        // 窗口在第一次 show() 时才构造。
         // - 图片工具：常规窗口（要拖拽，浮层的"失焦即收"会毁掉拖到一半的手势）
         // - 取色：动作型，点一下直接进全屏覆盖层
         let json = JSONController()
-        self.json = json
-        self.jsonWindow = JSONWindowController(model: json)
-
         let codec = CodecController()
-        self.codec = codec
-        self.codecWindow = CodecWindowController(model: codec)
-
         let crypto = CryptoController()
+        let devTools = DevToolsController(json: json, codec: codec, crypto: crypto)
+        self.json = json
+        self.codec = codec
         self.crypto = crypto
-        self.cryptoWindow = CryptoWindowController(model: crypto)
+        self.devTools = devTools
+        self.devToolsWindow = DevToolsWindowController(model: devTools)
 
         self.imageTools = ImageToolsWindowController()
         self.colorPicker = ColorPickerController(screenshot: screenshot, permissions: permissions)
@@ -173,9 +176,18 @@ final class AppEnvironment: ToolPresenting {
         // 下调存储上限要立刻淘汰，但滑杆拖动时 didSet 跟着刷新率走：
         // 每一下都是一次「DELETE … WHERE id NOT IN (SELECT … LIMIT n)」全表扫描。
         // 攒 200ms 跑一次，观感一样（用户还在拖），数据库少挨几十次。
+        // 三个上限值（条数 / 最多字符 / 最少字符）最终都汇到同一个可变快照里：
+        // 后台写入线程只认 `ClipboardLimits`，不读设置对象。
+        func syncClipboardLimits() {
+            clipboardLimits.update(
+                maxChars: settings.maxClipChars,
+                minChars: settings.minClipChars,
+                maxClips: settings.maxClips
+            )
+        }
         let eviction = EvictionDebouncer()
         settings.onMaxClipsReduced = { newValue in
-            clipboardLimits.update(maxBytes: settings.maxClipBytes, maxClips: newValue)
+            syncClipboardLimits()
             if settings.displayCount > newValue {
                 settings.setDisplayCount(newValue)
             }
@@ -183,8 +195,8 @@ final class AppEnvironment: ToolPresenting {
                 do { try await clipboardStore.enforceLimit() } catch { /* 淘汰失败不影响设置生效 */ }
             }
         }
-        settings.onMaxClipBytesChanged = { newValue in
-            clipboardLimits.update(maxBytes: newValue, maxClips: settings.maxClips)
+        settings.onClipLengthLimitsChanged = { _, _ in
+            syncClipboardLimits()
         }
         // 设置页改完地址 / 密钥 / 城市：清掉 10 分钟冷却，网格开着就立刻重拉。
         settings.onWeatherConfigChanged = { [weak weather] in
@@ -393,12 +405,10 @@ final class AppEnvironment: ToolPresenting {
 
     func openToolWindow(_ tool: ModuleID) {
         switch tool {
-        case .json:
-            jsonWindow.show()
-        case .codec:
-            codecWindow.show()
-        case .crypto:
-            cryptoWindow.show()
+        case .devTools:
+            devToolsWindow.show()
+        case .weather:
+            weatherWindow.show()
         case .ssh:
             openSSHWindow()
         case .imageTools:
@@ -457,7 +467,7 @@ final class AppEnvironment: ToolPresenting {
             return AnyView(QuickAppsModuleView(controller: quickApps, router: router))
         // 动作型、组件型、窗口型都没有浮层，理论上到不了这里。
         case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
-             .json, .codec, .crypto, .imageTools, .colorPicker:
+             .devTools, .imageTools, .colorPicker:
             return AnyView(EmptyView())
         }
     }

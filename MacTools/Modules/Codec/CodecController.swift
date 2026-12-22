@@ -34,15 +34,6 @@ final class CodecController {
             }
         }
 
-        var badge: String {
-            switch self {
-            case .url: "⌘1"
-            case .base64: "⌘2"
-            case .unicode: "⌘3"
-            case .jwt: "⌘4"
-            }
-        }
-
         /// JWT 只有解码方向。
         var isReversible: Bool { self != .jwt }
     }
@@ -146,33 +137,25 @@ final class CodecController {
 
     /// 页脚常驻提示。
     ///
-    /// 只放**从界面上看不出来**的按键：页签角标已经把 ⌘1–4 摆在明面上了，
-    /// 这里再写一遍会把状态那半行挤掉。回车不再兼作反转 —— 窗口里的多行编辑器
-    /// 要正常换行，反转只留 `⌘R` 一条路。
+    /// 只放**从界面上看不出来**的按键：标签切换不绑快捷键，这里不再列快捷键，
+    /// 只留 `⌘R` 与 `⌘⇧C`。回车不再兼作反转 —— 窗口里的多行编辑器要正常换行。
     var hintText: String {
         if tab == .jwt {
-            return "⌘⇧C 复制 payload · ⌘1–4 切换"
+            return "⌘⇧C 复制 payload"
         }
-        return "⌘R 反转 · ⌘⇧C 复制 · ⌘1–4 切换"
+        return "⌘R 反转 · ⌘⇧C 复制"
     }
 
     // MARK: - 窗口内按键
 
-    /// 由 `CodecWindowController` 的局部监视器转发进来。
+    /// 由开发工具窗口的局部监视器转发进来（页签切换不绑快捷键）。
     /// 返回 true 表示这个组合已消费，事件不再传给输入框。
-    func handle(_ key: HUDKey) -> Bool {
+    func handleAction(_ key: HUDKey) -> Bool {
         switch key {
         case .command(let character):
-            if let target = Self.tab(for: character) {
-                tab = target
-                return true
-            }
-            if character == "r" {
-                guard tab.isReversible else { return false }
-                direction = direction.toggled
-                return true
-            }
-            return false
+            guard character == "r", tab.isReversible else { return false }
+            direction = direction.toggled
+            return true
 
         case .commandShift(let character):
             // ⌘C 留给系统（复制选中片段），只有 ⌘⇧C 才拿整个结果。
@@ -183,6 +166,27 @@ final class CodecController {
         default:
             return false
         }
+    }
+
+    /// 关窗清空内部数据（一级标签停在哪由 `DevToolsController` 记着）：
+    /// 输入、输出、错误、临时回执都清掉，页签与选项也回到默认。
+    func reset() {
+        toastTask?.cancel()
+        tab = .url
+        direction = .encode
+        inputs = [:]
+        output = ""
+        errorMessage = nil
+        jwt = nil
+        toast = nil
+        urlComponent = true
+        plusForSpace = false
+        base64URLSafe = false
+        base64Wrap = false
+        unicodeStyle = .js
+        unicodeUppercase = false
+        unicodeOnlyNonASCII = true
+        unicodeSurrogatePairs = true
     }
 
     // MARK: - 动作
@@ -223,16 +227,6 @@ final class CodecController {
     }
 
     // MARK: - 转换
-
-    private static func tab(for character: String) -> Tab? {
-        switch character {
-        case "1": .url
-        case "2": .base64
-        case "3": .unicode
-        case "4": .jwt
-        default: nil
-        }
-    }
 
     private func recompute() {
         errorMessage = nil

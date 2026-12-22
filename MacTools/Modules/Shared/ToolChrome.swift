@@ -25,6 +25,8 @@ struct ToolButton: View {
                 }
                 Text(title)
                     .font(.system(size: 11.5, weight: prominent ? .semibold : .medium))
+                    // 窄列里宁可截断也不要把「选择图片」折成竖排。
+                    .lineLimit(1)
             }
             .padding(.horizontal, prominent ? 11 : 9)
             .padding(.vertical, 4.5)
@@ -187,7 +189,9 @@ struct BlockHeader<Trailing: View>: View {
 
             trailing()
         }
-        .frame(height: 18)
+        // 不要写死 18：右侧的 `ToolButton` 实测 24pt 高，固定 18 会被所在分栏裁掉上下各 3pt
+        //（表现为「粘贴 / 清空」胶囊顶部缺一块）。统一取 24 既容得下按钮，也让左右两栏的标题行等高。
+        .frame(minHeight: 24)
     }
 }
 

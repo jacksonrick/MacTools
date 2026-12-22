@@ -598,7 +598,7 @@ struct ToolShortcutSettingsView: View {
     /// 单看 `presentation == .page` 不够：快捷应用虽然还有浮层代码，但已经没有任何入口进得去
     /// （宫格内点击不再跳页），再给它一排快捷键只会让用户多一个按了没反应的设置。
     /// 所以这里以 `HotkeyManager.Action(module:)` 为准 —— 能不能绑，由热键层说了算。
-    /// 窗口型（JSON / 编解码 / 加解密 / SSH / 图片工具）不在这组：它们列在下面的「独立窗口」。
+    /// 窗口型（开发工具 / SSH / 图片工具）不在这组：它们列在下面的「独立窗口」。
     private var pageTools: [ModuleID] {
         ModuleID.allCases.filter {
             $0.presentation == .page && HotkeyManager.Action(module: $0) != nil
@@ -622,19 +622,9 @@ struct ToolShortcutSettingsView: View {
             // 以前 SSH 这一行只在 SSH 设置页里"只读展示"，用户改不了，还得猜该去哪页。
             Section("独立窗口") {
                 row(
-                    module: .json,
-                    action: .json,
-                    note: "打开 JSON 工作台（格式化 · 转 Java / Python）"
-                )
-                row(
-                    module: .codec,
-                    action: .codec,
-                    note: "打开编解码窗口（URL / Base64 / Unicode / JWT）"
-                )
-                row(
-                    module: .crypto,
-                    action: .crypto,
-                    note: "打开加解密窗口（摘要 / AES / RSA）"
+                    module: .devTools,
+                    action: .devTools,
+                    note: "打开开发工具窗口（JSON / 编解码 / 加解密）"
                 )
                 row(
                     module: .ssh,
@@ -644,7 +634,7 @@ struct ToolShortcutSettingsView: View {
                 row(
                     module: .imageTools,
                     action: .imageTools,
-                    note: "打开图片工具窗口（格式转换 / Base64 还原）"
+                    note: "打开图片工具窗口（格式转换 / Base64 图片 / 二维码）"
                 )
             }
 
@@ -746,10 +736,20 @@ struct ClipboardSettingsView: View {
         return Double(range.lowerBound)...Double(range.upperBound)
     }
 
-    /// 单条字节滑杆按 KB 走（8–256）。
-    private var maxClipKBytesRange: ClosedRange<Double> {
-        let range = SettingsStore.defaultsRange.maxClipBytes
-        return Double(range.lowerBound / 1024)...Double(range.upperBound / 1024)
+    /// 单条字符数滑杆（10–5000，10 一档）。
+    ///
+    /// **不要给 Slider 传 `step:`**：macOS 会把它翻译成 NSSlider 的 tick marks 画在
+    /// 滑杆下方。10–5000 每 10 一格是 500 个刻度，挤成一条白色实线（看着像分隔线）。
+    /// 档位吸附统一在 `setMaxClipChars` 里做，滑杆本身给连续值。同页四行滑杆都按这条走。
+    private var maxClipCharsRange: ClosedRange<Double> {
+        let range = SettingsStore.defaultsRange.maxClipChars
+        return Double(range.lowerBound)...Double(range.upperBound)
+    }
+
+    /// 最少字符数滑杆（0–9，0 = 不限制）。
+    private var minClipCharsRange: ClosedRange<Double> {
+        let range = SettingsStore.defaultsRange.minClipChars
+        return Double(range.lowerBound)...Double(range.upperBound)
     }
 
     var body: some View {
@@ -792,27 +792,42 @@ struct ClipboardSettingsView: View {
                     }
                 }
 
-                LabeledContent("单条最大字节") {
+                LabeledContent("最多字符数") {
                     HStack(spacing: 10) {
                         Slider(
                             value: Binding(
-                                get: { Double(settings.maxClipBytes / 1024) },
-                                set: {
-                                    let kb = SettingsStore.maxClipBytesStep / 1024
-                                    settings.setMaxClipBytes(Int(($0 / Double(kb)).rounded()) * kb * 1024)
-                                }
+                                get: { Double(settings.maxClipChars) },
+                                set: { settings.setMaxClipChars(Int($0.rounded())) }
                             ),
-                            in: maxClipKBytesRange
+                            in: maxClipCharsRange
                         )
                         .frame(width: 220)
-                        Text("\(settings.maxClipBytes / 1024) KB")
+                        Text("\(settings.maxClipChars) 字")
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .frame(width: 64, alignment: .trailing)
                     }
                 }
 
-                Text("单条上限最高 256 KB（超出直接跳过，不截断），历史最多 500 条。调整上限只影响后续写入，不回溯删除已有数据。清空历史在「通用 → 数据」。")
+                // 0 在最左边：默认值必须是"什么都不限制"，否则用户会莫名丢内容。
+                LabeledContent("最少字符数") {
+                    HStack(spacing: 10) {
+                        Slider(
+                            value: Binding(
+                                get: { Double(settings.minClipChars) },
+                                set: { settings.setMinClipChars(Int($0.rounded())) }
+                            ),
+                            in: minClipCharsRange
+                        )
+                        .frame(width: 220)
+                        Text(settings.minClipChars == 0 ? "不限制" : "\(settings.minClipChars) 字")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 64, alignment: .trailing)
+                    }
+                }
+
+                Text("超过「最多字符数」的内容直接跳过（不截断）；「最少字符数」大于 0 时，短于它的也不记（比如设为 2 就不会收单个字符的误复制）。两者都按字符算，中英一致。历史最多 500 条。调整只影响后续写入，不回溯删除已有数据。清空历史在「通用 → 数据」。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -879,7 +894,7 @@ struct WeatherSettingsView: View {
             }
 
             Section("说明") {
-                Text("天气组件每间隔 10 分钟更新一次（和风免费额度约 5 万次/月）。")
+                Text("天气组件每间隔 10 分钟自动更新一次（和风免费额度约 5 万次/月）；点组件打开 7 天预报窗口时，每次都会立即拉取最新数据。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text("API 地址填和风控制台「项目管理」里给你的 Host，地址和密钥不属于同一账号时接口会返回 403。")

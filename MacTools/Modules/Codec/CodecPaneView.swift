@@ -1,73 +1,21 @@
 import SwiftUI
 
-/// 编解码工作台：顶部四页与方向，中间左输入右输出，底部状态行。
+/// 编解码的二级内容：按当前页签展开（URL / Base64 / Unicode 两栏，JWT 三块）。
 ///
-/// 与浮层版的差别不在功能，而在「留得住」：窗口可以一直开着，
-/// 编好一段去浏览器里贴一下再回来，页签与输入都还在。
-struct CodecWorkbenchView: View {
+/// 顶部标签与方向 / 复制按钮在外层的开发工具窗口；这里只管当前页的内容。
+struct CodecPaneView: View {
     let controller: CodecController
 
     var body: some View {
-        WorkbenchShell(
-            status: controller.statusText,
-            tone: statusTone,
-            hint: controller.hintText
-        ) {
-            toolbar
-        } content: {
-            VStack(spacing: 10) {
-                pane
-                if controller.tab != .jwt {
-                    optionsRow
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-    }
-
-    private var statusTone: WorkbenchTone {
-        if controller.isError { return .warning }
-        return controller.toast == nil ? .normal : .notice
-    }
-
-    // MARK: - 工具栏
-
-    private var toolbar: some View {
-        HStack(spacing: 10) {
-            TabStrip(items: tabItems, selection: tabBinding)
-
-            Spacer(minLength: 8)
-
-            if controller.tab.isReversible {
-                SegmentedControl(
-                    options: [
-                        .init(value: CodecController.Direction.encode, title: "编码"),
-                        .init(value: CodecController.Direction.decode, title: "解码"),
-                    ],
-                    selection: directionBinding
-                )
-
-                ToolButton(title: "反转", symbol: "arrow.triangle.2.circlepath") {
-                    controller.direction = controller.direction.toggled
-                }
-            }
-
-            ToolButton(
-                title: "复制结果",
-                symbol: "doc.on.doc",
-                prominent: true,
-                enabled: controller.canCopy
-            ) {
-                controller.copyPrimaryResult()
+        VStack(spacing: 10) {
+            pane
+            if controller.tab != .jwt {
+                optionsRow
             }
         }
-    }
-
-    private var tabItems: [TabStrip<CodecController.Tab>.Item] {
-        CodecController.Tab.allCases.map {
-            .init(tab: $0, title: $0.title, badge: $0.badge)
-        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     // MARK: - 内容
@@ -263,14 +211,6 @@ struct CodecWorkbenchView: View {
 
     // MARK: - 绑定
 
-    private var tabBinding: Binding<CodecController.Tab> {
-        Binding(get: { controller.tab }, set: { controller.tab = $0 })
-    }
-
-    private var directionBinding: Binding<CodecController.Direction> {
-        Binding(get: { controller.direction }, set: { controller.direction = $0 })
-    }
-
     private var inputBinding: Binding<String> {
         Binding(get: { controller.input }, set: { controller.input = $0 })
     }
@@ -305,5 +245,40 @@ struct CodecWorkbenchView: View {
     private var outputMeta: String? {
         guard !controller.output.isEmpty else { return nil }
         return "\(controller.output.count) 字符"
+    }
+}
+
+/// 编解码页的方向切换 / 反转 / 复制，放在开发工具窗口二级标签行的右侧。
+struct CodecPaneControls: View {
+    let controller: CodecController
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if controller.tab.isReversible {
+                SegmentedControl(
+                    options: [
+                        .init(value: CodecController.Direction.encode, title: "编码"),
+                        .init(value: CodecController.Direction.decode, title: "解码"),
+                    ],
+                    selection: Binding(
+                        get: { controller.direction },
+                        set: { controller.direction = $0 }
+                    )
+                )
+
+                ToolButton(title: "反转", symbol: "arrow.triangle.2.circlepath") {
+                    controller.direction = controller.direction.toggled
+                }
+            }
+
+            ToolButton(
+                title: "复制结果",
+                symbol: "doc.on.doc",
+                prominent: true,
+                enabled: controller.canCopy
+            ) {
+                controller.copyPrimaryResult()
+            }
+        }
     }
 }

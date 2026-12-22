@@ -194,7 +194,18 @@ struct IslandLayout: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let raw = try container.decodeIfPresent([IslandPlacement].self, forKey: .placements) ?? []
-        self.init(placements: raw)
+        // 逐项容错：旧存档里可能留着已退役的模块（json / codec / crypto），
+        // 整个数组一起 decode 会失败，用户排好的布局就整个退回默认了。
+        let lossy = try container.decodeIfPresent([Lossy<IslandPlacement>].self, forKey: .placements) ?? []
+        self.init(placements: lossy.compactMap(\.value))
+    }
+
+    /// 吞掉单个元素的解码失败；数组本身照常往前推进。
+    private struct Lossy<T: Decodable>: Decodable {
+        let value: T?
+
+        init(from decoder: Decoder) throws {
+            value = try? T(from: decoder)
+        }
     }
 }

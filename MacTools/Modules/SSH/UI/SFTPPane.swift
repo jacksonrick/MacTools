@@ -13,6 +13,8 @@ struct SFTPPane: View {
     @State private var showNewFolder = false
     @State private var newFolderName = ""
     @State private var pendingDelete: SFTPEntry?
+    /// 有文件正被拖到右栏上方。整块高亮 + 一句"松手传到哪"。
+    @State private var isDropTargeted = false
 
     /// 两栏各自记排序：本地按大小排、远端按时间排是很常见的组合，共用一个会把另一栏也带着跳。
     @State private var localSort = SFTPFileSort()
@@ -112,11 +114,44 @@ struct SFTPPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
-                if localItems.isEmpty {
-                    columnEmpty("这个目录是空的")
+                if let localNotice = session.localNotice {
+                    localErrorState(localNotice)
+                } else if localItems.isEmpty {
+                    // 空目录的两种"空"要说清：被「隐藏点文件」挡掉和真的没东西，
+                    // 在用户眼里都长成一张白纸。
+                    columnEmpty(session.localOnlyHiddenFiles
+                                ? "只有点文件 · 点栏头的「眼睛」显示"
+                                : "这个目录是空的")
                 }
             }
         }
+    }
+
+    /// 本地那栏读不出来时的状态卡（`~/Documents` 没拿到「文稿」权限就是这一屏）。
+    ///
+    /// 必须给"打开系统设置"和"重试"两个按钮：只说一句"没有权限"的话，
+    /// 用户得自己摸清是系统设置里哪一页、哪一个开关。
+    private func localErrorState(_ text: String) -> some View {
+        VStack(spacing: 9) {
+            Image(systemName: "lock.doc")
+                .font(.system(size: 20, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(text)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+                .frame(maxWidth: 300)
+                .textSelection(.enabled)
+            HStack(spacing: 8) {
+                Button("打开系统设置") { session.openFilesAndFoldersSettings() }
+                Button("重试") { session.loadLocal() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// 两栏共用的空态。空列表不给一句话，用户会以为是加载失败。
@@ -356,7 +391,7 @@ struct SFTPPane: View {
                 .overlay {
                     if session.remoteItems.isEmpty {
                         if session.phase == .ready {
-                            columnEmpty("空目录 · 可以在这里新建文件夹")
+                            columnEmpty("空目录 · 可以在这里新建文件夹，或把文件拖进来")
                         } else {
                             VStack(spacing: 7) {
                                 ProgressView().controlSize(.small)
@@ -369,6 +404,52 @@ struct SFTPPane: View {
                 }
             }
         }
+        // 拖拽上传：从访达把文件 / 目录丢到右栏，直接传到当前服务器目录。
+        //
+        // 挂在整个右栏而不是只有列表面板：路径栏、表头、空白处都算"这一栏"，
+        // 拖拽最容易失手偏几像素，只认列表会让人觉得"有时候能传有时候不能"。
+        // 用 `.dropDestination(for: URL.self)` 而不是 `.onDrop(of:)`：后者的
+        // completion 是 @Sendable 的，要把 MainActor 上的 session 带进去得另包一层。
+        .dropDestination(for: URL.self) { urls, _ in
+            let items = urls.filter(\.isFileURL)
+            guard !items.isEmpty, session.phase == .ready else { return false }
+            session.upload(dropped: items)
+            return true
+        } isTargeted: { isDropTargeted = $0 }
+        .overlay {
+            if isDropTargeted, session.phase == .ready {
+                dropHighlight
+            }
+        }
+    }
+
+    /// 拖动经过右栏时的整块高亮。
+    ///
+    /// 拖拽时鼠标下面全是行视图，不给一块明确的提示就分不清"松手会发生什么"、
+    /// "是传到这个目录还是传到选中的那个目录"。这里写清楚目标目录。
+    private var dropHighlight: some View {
+        ZStack {
+            Rectangle().fill(Color.accentColor.opacity(0.10))
+            VStack(spacing: 7) {
+                Image(systemName: "arrow.up.doc.on.clipboard")
+                    .font(.system(size: 20, weight: .light))
+                Text("松开上传到 \(session.remotePath)")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 20)
+            }
+            .foregroundStyle(Color.accentColor)
+        }
+        .overlay {
+            Rectangle()
+                .strokeBorder(
+                    Color.accentColor.opacity(0.7),
+                    style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+                )
+                .padding(3)
+        }
+        .allowsHitTesting(false)
     }
 
     private var remoteHeader: some View {
@@ -476,7 +557,7 @@ struct SFTPPane: View {
         if let notice = session.notice { return notice }
         switch session.phase {
         case .connecting: return "正在连接 \(session.host.endpoint)…"
-        case .ready: return "单击选中，点击中间的箭头上传文件或目录，也可以右键上传"
+        case .ready: return "单击选中，点击中间的箭头上传文件或目录，也可以右键上传，或直接把文件拖到右栏"
         default: return ""
         }
     }

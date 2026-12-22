@@ -119,36 +119,51 @@ enum DebugSelfTest {
         // 7. 关闭后不留工具窗
         expect("关闭后没有工具窗残留", !(environment.activeWindow is KeyboardHUDPanel))
 
-        // 7a. 编解码 / 加解密：窗口型，且关窗行为各按自己的规矩
-        // 这两个工具从「浮层」搬到「工作台窗口」，最容易漏掉的就是入口链路
-        // （`.window` 必须经 `openToolWindow`）与关窗后的内容策略。
-        expect("编解码是窗口型且从网格可点", ModuleID.codec.presentation == .window && ModuleID.codec.opensPageFromGrid)
-        expect("加解密是窗口型且从网格可点", ModuleID.crypto.presentation == .window && ModuleID.crypto.opensPageFromGrid)
+        // 7a. 开发工具：JSON / 编解码 / 加解密共用一扇窗口。
+        // 最容易漏掉的是入口链路（`.window` 必须经 `openToolWindow`）与关窗策略：
+        // 一级标签保留，三个子工具的内部数据全部清空。
+        expect("开发工具是窗口型且从网格可点",
+               ModuleID.devTools.presentation == .window && ModuleID.devTools.opensPageFromGrid)
 
-        environment.openToolWindow(.codec)
+        environment.openToolWindow(.devTools)
         await settle(0.3)
-        expect("编解码开的是常规窗口", environment.codecWindow.windowForTesting?.isVisible == true)
-        expect("编解码窗口有标题栏（不是 HUD 面板）",
-               environment.codecWindow.windowForTesting?.styleMask.contains(.titled) == true)
+        expect("开发工具开的是常规窗口", environment.devToolsWindow.windowForTesting?.isVisible == true)
+        expect("开发工具窗口有标题栏（不是 HUD 面板）",
+               environment.devToolsWindow.windowForTesting?.styleMask.contains(.titled) == true)
         expect("开窗口不改变浮层层级", router.level == .hidden)
+
+        environment.devTools.section = .codec
         environment.codec.tab = .base64
         environment.codec.input = "MacTools"
         expect("编解码边输边算",
                environment.codec.output == "TWFjVG9vbHM=",
                "实际 = \(environment.codec.output)")
-        environment.codecWindow.windowForTesting?.close()
-        await settle(0.3)
-        expect("关窗后编解码内容还在（可反复回来对照）", environment.codec.input == "MacTools")
 
-        environment.openToolWindow(.crypto)
-        await settle(0.3)
-        expect("加解密开的是常规窗口", environment.cryptoWindow.windowForTesting?.isVisible == true)
+        environment.devTools.section = .json
+        environment.json.updateSource("{\"a\":1}")
+        environment.json.refresh()
+        expect("同窗切到 JSON 页仍能独立出结果",
+               environment.json.output.contains("\"a\": 1"),
+               "实际 = \(environment.json.output)")
+
+        environment.devTools.section = .crypto
         environment.crypto.hashInput = "MacTools"
         expect("加解密算出摘要", environment.crypto.hashes?.sha256.count == 64)
-        environment.cryptoWindow.windowForTesting?.close()
+
+        environment.devToolsWindow.windowForTesting?.close()
         await settle(0.3)
-        expect("关窗即清空加解密内容（密钥不留内存）",
+        expect("关窗后一级标签保留在加解密", environment.devTools.section == .crypto)
+        expect("关窗清空加解密内容（密钥与明文不留内存）",
                environment.crypto.hashInput.isEmpty && environment.crypto.hashes == nil)
+        expect("关窗清空编解码与 JSON 内容",
+               environment.codec.input.isEmpty && environment.codec.output.isEmpty
+               && environment.json.source.isEmpty && environment.json.output.isEmpty)
+
+        environment.openToolWindow(.devTools)
+        await settle(0.3)
+        expect("重开窗口停在上次的一级标签", environment.devTools.section == .crypto)
+        environment.devToolsWindow.windowForTesting?.close()
+        await settle(0.3)
 
         // 8. 连开连关 50 次：窗口对象不应堆积（内存由 footprint 另测）
         for _ in 0..<50 {
@@ -324,6 +339,11 @@ enum DebugSelfTest {
         // 快捷应用的浮层已经没有任何入口，所以它也不该再出现在「快捷键」页里。
         expect("快捷应用不再有快捷键入口", HotkeyManager.Action(module: .quickApps) == nil)
         expect("旧 toggleHUD 入口已移除", HotkeyManager.Action(rawValue: "toggleHUD") == nil)
+        expect("开发工具可绑热键", HotkeyManager.Action(module: .devTools) == .devTools)
+        expect("旧 JSON / 编解码 / 加解密热键入口已移除",
+               HotkeyManager.Action(rawValue: "json") == nil
+               && HotkeyManager.Action(rawValue: "codec") == nil
+               && HotkeyManager.Action(rawValue: "crypto") == nil)
 
         // 13d-0. 设置档位与外壳几何
         let delays = SettingsStore.hoverDelayOptions
@@ -424,16 +444,15 @@ enum DebugSelfTest {
         expect("默认布局无重叠", !overlapping(gridLayout))
 
         if let calendarSpot = gridLayout.placement(of: .calendar) {
-            expect("落到被占格失败", !gridLayout.move(.json, toCol: calendarSpot.col, row: calendarSpot.row))
+            expect("落到被占格失败", !gridLayout.move(.devTools, toCol: calendarSpot.col, row: calendarSpot.row))
         }
-        expect("越界落位失败", !gridLayout.move(.json, toCol: IslandLayout.columns, row: 0))
-        expect("落到空格成功", gridLayout.move(.json, toCol: 6, row: 4))
+        expect("越界落位失败", !gridLayout.move(.devTools, toCol: IslandLayout.columns, row: 0))
+        expect("落到空格成功", gridLayout.move(.devTools, toCol: 6, row: 4))
         expect("落位后无重叠", !overlapping(gridLayout))
         expect("紧凑化把悬空块上提", {
             gridLayout.compact()
-            // 最后那一列 0–3 行被日历（2×2）、天气（2×1）和取色占着，
-            // 所以只能提到第 4 行。默认布局从 24 格变成 28 格后，这里从 3 变成了 4。
-            return gridLayout.placement(of: .json)?.row == 4
+            // 第 6 列 0–2 行被日历（2×2）和天气（2×1）占着，第 3 行空着 —— 落到第 3 行。
+            return gridLayout.placement(of: .devTools)?.row == 3
         }())
         expect("紧凑化幂等", {
             let before = gridLayout
@@ -451,7 +470,7 @@ enum DebugSelfTest {
         let broken = IslandLayout(placements: [
             IslandPlacement(module: .clipboard, col: 0, row: 0, span: .single),
             IslandPlacement(module: .clipboard, col: 3, row: 0, span: .single),
-            IslandPlacement(module: .json, col: 0, row: 0, span: .single),
+            IslandPlacement(module: .devTools, col: 0, row: 0, span: .single),
             IslandPlacement(module: .calendar, col: 7, row: 5, span: GridSpan(2, 2)),
         ])
         expect("清洗：同一工具去重", broken.modules.filter { $0 == .clipboard }.count == 1)
@@ -511,9 +530,9 @@ enum DebugSelfTest {
 
         // 13d-4. 天气：2×1 组件、10 分钟冷却、和风错误码
         expect("天气占 2×1", ModuleID.weather.gridSpan == GridSpan(2, 1))
-        expect("天气是组件型",
-               ModuleID.weather.presentation == .widget
-               && !ModuleID.weather.opensPageFromGrid
+        expect("天气是 2×1 组件卡，点格子开常规窗口（不是浮层）",
+               ModuleID.weather.presentation == .window
+               && ModuleID.weather.opensPageFromGrid
                && ModuleID.weather.usesTextInput == false)
         expect("天气没有快捷键入口", HotkeyManager.Action(module: .weather) == nil)
         expect("天气落在第三行日历下方（5,2）",
@@ -537,6 +556,16 @@ enum DebugSelfTest {
                && QWeatherClient.normalize(host: "") == QWeatherClient.defaultHost
                && QWeatherClient.normalize(host: "devapi.qweather.com/v7/weather/now") == "devapi.qweather.com")
         expect("冷却窗口 10 分钟", WeatherStore.minimumInterval == 600)
+        expect("城市全称：省 + 市",
+               ResolvedCity.displayName(province: "安徽省", city: "合肥市", name: "合肥") == "安徽省合肥市")
+        expect("城市全称：直辖市不重复",
+               ResolvedCity.displayName(province: "北京市", city: "北京市", name: "北京") == "北京市")
+        let sampleDay = WeatherForecastDay(date: "2026-12-23", highC: 9, lowC: 2, iconCode: "101", text: "多云")
+        expect("预报日期拆出几号与星期",
+               sampleDay.dayOfMonth == "23" && sampleDay.weekdayName == "周三"
+               && sampleDay.headerLabel(index: 1) == "周三 23")
+        expect("预报首列显示今天", sampleDay.headerLabel(index: 0) == "今天")
+        expect("预报高低温文案", sampleDay.highText == "9°" && sampleDay.lowText == "2°")
         // 用临时库而不是真实设置：用户填过 Key 之后，任何"默认未配置"的断言都会失效，
         // 而这类断言恰恰是"没配就别发请求"的唯一防线。
         if let probeDB = try? AppDatabase.inMemory() {
@@ -548,6 +577,21 @@ enum DebugSelfTest {
             expect("未配置时不发起请求", probe.phase == .failed(WeatherError.notConfigured.errorDescription ?? "未配置"))
             expect("无数据时温度显示占位", probe.tempText == "—")
             expect("副标题给出原因", !probe.subtitle.isEmpty)
+
+            // 点击组件开窗口：即使冷却期里也强制要最新数据（未配置则直接报错，不发请求）。
+            probe.refreshNow()
+            expect("点开窗口强制刷新且未配置时报错",
+                   probe.refreshError != nil && probe.forecast.isEmpty && !probe.isRefreshing)
+            let probeWindow = WeatherWindowController(store: probe)
+            probeWindow.show()
+            await settle(0.25)
+            expect("天气窗口是常规窗口",
+                   probeWindow.windowForTesting?.isVisible == true
+                   && probeWindow.windowForTesting?.title.contains("天气") == true
+                   && probeWindow.windowForTesting?.styleMask.contains(.titled) == true)
+            probeWindow.windowForTesting?.close()
+            await settle(0.2)
+            expect("关窗后窗口引用释放", probeWindow.windowForTesting == nil)
 
             // 快照的格式化与过期判定
             let fresh = WeatherSnapshot(
@@ -699,9 +743,9 @@ enum DebugSelfTest {
         environment.json.setOutputKind(.pretty)
         environment.json.updateSource("{\"a\":{\"b\":1,\"c\":2}}")
         environment.json.refresh()
-        environment.jsonWindow.show()
+        environment.devToolsWindow.show(section: .json)
         await settle(0.5)
-        let jsonWindow = environment.jsonWindow.windowForTesting
+        let jsonWindow = environment.devToolsWindow.windowForTesting
         expect("JSON 窗口已建出来", jsonWindow != nil)
         if let window = jsonWindow,
            let ruler = findRuler(in: window.contentView),
@@ -745,7 +789,7 @@ enum DebugSelfTest {
         }
         jsonWindow?.close()
         await settle(0.25)
-        expect("JSON 关窗后窗口引用已释放", environment.jsonWindow.windowForTesting == nil)
+        expect("JSON 关窗后窗口引用已释放", environment.devToolsWindow.windowForTesting == nil)
 
         // 14. 历史上限与 FIFO（内存库，不污染真实数据）
         if let tempDB = try? AppDatabase.inMemory() {
@@ -759,7 +803,7 @@ enum DebugSelfTest {
         }
 
         // 15. 剪贴板存储：淘汰 / 去重 / 搜索
-        let tempLimits = ClipboardLimits(maxBytes: 1024, maxClips: 20)
+        let tempLimits = ClipboardLimits(maxChars: 1024, minChars: 0, maxClips: 20)
         if let tempStore = try? ClipboardStore(inMemory: tempLimits) {
             for index in 0..<30 {
                 _ = try? await tempStore.upsert(text: "hello world \(index)")
@@ -794,6 +838,40 @@ enum DebugSelfTest {
             } else {
                 expect("超长内容跳过而非截断", false)
             }
+        }
+
+        // 15b. 单条长度阈值：按"字符"算，两头都是含边界
+        if let filterStore = try? ClipboardStore(
+            inMemory: ClipboardLimits(maxChars: 100, minChars: 3, maxClips: 20)
+        ) {
+            let short = try? await filterStore.upsert(text: "ab")
+            if case .skippedTooShort = short {
+                expect("低于最少字符数跳过", true)
+            } else {
+                expect("低于最少字符数跳过", false)
+            }
+            let exact = try? await filterStore.upsert(text: "abc")
+            if case .stored = exact {
+                expect("正好等于最少字符数照收（含边界）", true)
+            } else {
+                expect("正好等于最少字符数照收（含边界）", false)
+            }
+            // 3 个汉字 = 9 字节；按字节算会被误判成"够长"，按字符算才是 3。
+            _ = try? await filterStore.upsert(text: "中文字")
+            expect("中文按字符计而不是按字节", (try? await filterStore.count()) == 2)
+        }
+
+        if let charStore = try? ClipboardStore(
+            inMemory: ClipboardLimits(maxChars: 1000, minChars: 0, maxClips: 20)
+        ) {
+            let over = try? await charStore.upsert(text: String(repeating: "字", count: 1001))
+            if case .skippedTooLong = over {
+                expect("超过最多字符数跳过", true)
+            } else {
+                expect("超过最多字符数跳过", false)
+            }
+            _ = try? await charStore.upsert(text: String(repeating: "字", count: 1000))
+            expect("正好等于最多字符数照收（含边界）", (try? await charStore.count()) == 1)
         }
 
         // 16. 监听器：真实复制 → 落库
@@ -865,18 +943,27 @@ enum DebugSelfTest {
                    && SettingsStore.defaultShortcuts[.calculator] == nil)
 
             let tempSettings = SettingsStore(database: tempDB)
+            // 默认值必须在改动之前读：下面几行会就地改掉这两个阈值。
+            expect("最多字符数默认 1000", tempSettings.maxClipChars == 1000)
+            expect("最少字符数默认 0（不限制）", tempSettings.minClipChars == 0)
             tempSettings.setMaxClips(300)
             expect("设置改动立即在内存生效", tempSettings.maxClips == 300)
 
-            // 上限就是 500 条 / 256 KB：滑杆拖不到，但老存档里存过 1000、5000，
+            // 上限就是 500 条 / 5000 字符：滑杆拖不到，但老存档里存过 1000、5000，
             // 读到界外值必须收口，否则淘汰逻辑按 5000 条走、库文件白涨十倍。
             tempSettings.setMaxClips(5000)
             expect("存储上限夹到 500", tempSettings.maxClips == 500)
             tempSettings.setMaxClips(300)
-            tempSettings.setMaxClipBytes(4 * 1024 * 1024)
-            expect("单条上限夹到 256 KB", tempSettings.maxClipBytes == 256 * 1024)
-            tempSettings.setMaxClipBytes(100 * 1024)
-            expect("单条上限可回落", tempSettings.maxClipBytes == 100 * 1024)
+            tempSettings.setMaxClipChars(20_000)
+            expect("最多字符数夹到 5000", tempSettings.maxClipChars == 5000)
+            tempSettings.setMaxClipChars(1003)
+            expect("最多字符数落到 10 的档位", tempSettings.maxClipChars == 1000)
+            tempSettings.setMaxClipChars(1)
+            expect("最多字符数夹到下限 10", tempSettings.maxClipChars == 10)
+            tempSettings.setMinClipChars(42)
+            expect("最少字符数夹到 9", tempSettings.minClipChars == 9)
+            tempSettings.setMinClipChars(3)
+            expect("最少字符数可回落", tempSettings.minClipChars == 3)
 
             // 快捷应用：重排要真的改顺序，并且落进设置（岛上宫格读的正是这个数组）
             let tempApps = QuickAppsController(settings: tempSettings)
@@ -936,6 +1023,41 @@ enum DebugSelfTest {
             expect("布局缺项自动补齐", Set(reloaded.orderedModules) == Set(ModuleID.allCases))
             expect("布局无重复", reloaded.orderedModules.count == ModuleID.allCases.count)
 
+            // 旧布局迁移（v4 → v5）：json / codec / crypto 三格退役，
+            // 开发工具继承原 JSON 坐标，其他工具落位不动。
+            if let migrationDB = try? AppDatabase.inMemory() {
+                let oldLayout = """
+                {"placements":[
+                  {"module":"clipboard","col":0,"row":0,"span":{"cols":1,"rows":1}},
+                  {"module":"screenshot","col":1,"row":0,"span":{"cols":1,"rows":1}},
+                  {"module":"translation","col":2,"row":0,"span":{"cols":1,"rows":1}},
+                  {"module":"calculator","col":3,"row":0,"span":{"cols":1,"rows":1}},
+                  {"module":"json","col":4,"row":0,"span":{"cols":1,"rows":1}},
+                  {"module":"calendar","col":5,"row":0,"span":{"cols":2,"rows":2}},
+                  {"module":"quickApps","col":0,"row":1,"span":{"cols":3,"rows":2}},
+                  {"module":"systemMonitor","col":3,"row":1,"span":{"cols":2,"rows":2}},
+                  {"module":"weather","col":5,"row":2,"span":{"cols":2,"rows":1}},
+                  {"module":"ssh","col":0,"row":3,"span":{"cols":3,"rows":1}},
+                  {"module":"codec","col":3,"row":3,"span":{"cols":1,"rows":1}},
+                  {"module":"crypto","col":4,"row":3,"span":{"cols":1,"rows":1}},
+                  {"module":"imageTools","col":5,"row":3,"span":{"cols":1,"rows":1}},
+                  {"module":"colorPicker","col":6,"row":3,"span":{"cols":1,"rows":1}}
+                ]}
+                """
+                migrationDB.setData(Data(oldLayout.utf8), forKey: "island.layout")
+                migrationDB.setInt(4, forKey: "island.layoutVersion")
+                let migrated = SettingsStore(database: migrationDB).islandLayout
+                expect("旧布局迁移：开发工具占原 JSON 位置",
+                       migrated.placement(of: .devTools)
+                       == IslandPlacement(module: .devTools, col: 4, row: 0, span: .single))
+                expect("旧布局迁移：其他工具落位不动",
+                       migrated.placement(of: .imageTools)
+                       == IslandPlacement(module: .imageTools, col: 5, row: 3, span: .single)
+                       && migrated.placement(of: .colorPicker)
+                       == IslandPlacement(module: .colorPicker, col: 6, row: 3, span: .single))
+                expect("旧布局迁移：不再含退役工具", Set(migrated.modules) == Set(ModuleID.allCases))
+            }
+
             // 主动清空快捷键后，重启不能把默认值又补回来（值存的是显式 null）
             tempSettings.hotkeys[.screenshot] = nil
             tempSettings.flush()
@@ -949,7 +1071,7 @@ enum DebugSelfTest {
 
             let tempClips = ClipboardStore(
                 database: tempDB,
-                limits: ClipboardLimits(maxBytes: 4096, maxClips: 10)
+                limits: ClipboardLimits(maxChars: 4096, minChars: 0, maxClips: 10)
             )
             _ = try? await tempClips.upsert(text: "同库剪贴板")
             tempSettings.flush()
@@ -970,7 +1092,7 @@ enum DebugSelfTest {
                 }
                 let evictStore = ClipboardStore(
                     database: tempDB,
-                    limits: ClipboardLimits(maxBytes: 1 << 20, maxClips: 500)
+                    limits: ClipboardLimits(maxChars: 1 << 20, minChars: 0, maxClips: 500)
                 )
                 let started = CFAbsoluteTimeGetCurrent()
                 try? await evictStore.enforceLimit()
@@ -1399,7 +1521,7 @@ enum DebugSelfTest {
         await waitUntil { !environment.grid.isOpen }
 
         // 24. 关闭链路完整：重复打开 → 关闭，窗口必须被销毁
-        router.open(.json)
+        router.open(.devTools)
         await settle(0.25)
         let closingWindow = environment.activeWindow
         router.close()
@@ -1431,7 +1553,7 @@ enum DebugSelfTest {
         expect(String(format: "网格再展开 %.2fms（目标 ≤5ms）", islandLatency), islandLatency <= 5)
         environment.grid.hideImmediately()
 
-        let perfLimits = ClipboardLimits(maxBytes: 100 * 1024, maxClips: 500)
+        let perfLimits = ClipboardLimits(maxChars: 100 * 1024, minChars: 0, maxClips: 500)
         if let perfStore = try? ClipboardStore(inMemory: perfLimits) {
             for index in 0..<500 {
                 _ = try? await perfStore.upsert(text: "perf item \(index) payload")
@@ -1680,6 +1802,23 @@ enum DebugSelfTest {
             expect("绝对路径与前后空格原样处理",
                    SFTPConnection.expand("  /var/www/site ") == "/var/www/site")
             expect("空默认目录当成登录目录", SFTPConnection.expand("   ") == ".")
+
+            // 本地目录读不出来：必须能分清"被系统拦了"和"真的读不到"。
+            // 这两种情况在界面上都长成空白列表，只有文案能区分 —— 之前吞掉错误后
+            // `~/Documents` 看起来就是"空目录"，用户以为工具坏了。
+            let documents = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents")
+            let blocked = SFTPSession.describeLocalFailure(
+                NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM)), at: documents
+            )
+            expect("文稿被拦时点名是哪个文件夹", blocked.contains("「文稿」文件夹"))
+            expect("文稿被拦时给出去哪一页开", blocked.contains("文件与文件夹"))
+            expect("文稿被拦时提示重开 App",
+                   blocked.contains("重开") || blocked.contains("重新"))
+            let missing = SFTPSession.describeLocalFailure(
+                NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT)), at: documents
+            )
+            expect("普通错误不会被说成没权限", !missing.contains("文件与文件夹"))
+            expect("普通错误保留原始描述", missing.contains("Documents"))
         }
 
         // PTY 生命周期：起一个真进程 → 让它自己退出 → 再 close 一次 → 释放。
@@ -1892,6 +2031,75 @@ enum DebugSelfTest {
             let oversized = String(repeating: "A", count: Base64Image.maxTextBytes + 1)
             return (try? Base64Image.decode(oversized)) == nil
         }())
+
+        // MARK: 图片 → Base64（上限 1 MB）
+
+        let imageModel = ImageToolsController()
+        if let sample = Self.makeGradientImage(width: 40, height: 30) {
+            let image = NSImage(cgImage: sample, size: NSSize(width: 40, height: 30))
+            if let rep = image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)),
+               let pngData = rep.representation(using: .png, properties: [:]) {
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("mactools-selftest-encode.png")
+                try? pngData.write(to: url, options: .atomic)
+                imageModel.base64Direction = .encode
+                let failure = imageModel.loadBase64Source(url: url)
+                expect("图片 → Base64 成功", failure == nil && imageModel.base64Source != nil)
+                expect("图片 → Base64 生成的文本可还原回原文件",
+                       Data(base64Encoded: imageModel.base64OutputText) == pngData)
+                imageModel.base64IncludesDataPrefix = true
+                expect("带 data: 前缀时输出 data:image/png;base64,",
+                       imageModel.base64OutputText.hasPrefix("data:image/png;base64,"))
+                imageModel.base64IncludesDataPrefix = false
+                try? FileManager.default.removeItem(at: url)
+            } else {
+                expect("图片 → Base64 成功", false, "样例 PNG 编码失败")
+            }
+        } else {
+            expect("图片 → Base64 成功", false, "样例图生成失败")
+        }
+        // 超过 1 MB 的图片直接拒绝；用稀疏文件避免真的分配 1 MB+1。
+        let oversizedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mactools-selftest-oversized.png")
+        FileManager.default.createFile(atPath: oversizedURL.path, contents: nil)
+        if let handle = try? FileHandle(forWritingTo: oversizedURL) {
+            try? handle.truncate(atOffset: UInt64(Base64Image.maxImageBytes + 1))
+            try? handle.close()
+        }
+        let oversizedFailure = imageModel.loadBase64Source(url: oversizedURL)
+        expect("图片超过 1 MB 直接拒绝，不截断",
+               oversizedFailure != nil && imageModel.base64Source == nil
+               && (imageModel.base64EncodeError?.contains("1 MB") == true))
+        try? FileManager.default.removeItem(at: oversizedURL)
+
+        // MARK: 二维码（生成 / 识别）
+
+        if let qrPNG = QRCodeCodec.renderPNG(text: "MacTools 二维码"),
+           let qrImage = NSImage(data: qrPNG)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            expect("二维码生成 PNG 可解码", qrImage.width > 100 && qrImage.width == qrImage.height)
+            expect("二维码能识别回原文", QRCodeCodec.detectQR(in: qrImage) == ["MacTools 二维码"])
+        } else {
+            expect("二维码生成 PNG 可解码", false)
+        }
+        expect("二维码 1000 字符（ASCII）能生成",
+               QRCodeCodec.renderPNG(text: String(repeating: "a", count: QRCodeController.maxTextCount)) != nil)
+
+        let qrModel = imageModel.qr
+        qrModel.mode = .generate
+        qrModel.text = String(repeating: "a", count: QRCodeController.maxTextCount + 1)
+        expect("二维码文字超过 1000 字符直接拒绝",
+               qrModel.isOverTextLimit && qrModel.generateError != nil && qrModel.qrPNG == nil)
+        qrModel.text = "MacTools"
+        await waitUntil(2.0) { qrModel.qrPNG != nil }
+        expect("二维码文字改动后自动生成",
+               qrModel.qrPNG != nil && qrModel.generateError == nil)
+        if let png = qrModel.qrPNG,
+           let image = NSImage(data: png)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            expect("界面生成的二维码可识别", QRCodeCodec.detectQR(in: image) == ["MacTools"])
+        } else {
+            expect("界面生成的二维码可识别", false)
+        }
+        qrModel.text = ""
 
         // 索引色 PNG 是手写的编码器（CoreGraphics 的 indexed 路径渲染出来全黑），
         // 所以必须验证它产出的是**系统认识的真 PNG**，不能只看字节数变小了就算完。

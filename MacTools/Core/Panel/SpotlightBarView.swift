@@ -59,7 +59,7 @@ struct SpotlightBarView: View {
         case .quickApps: "搜索应用"
         // 这些工具不显示顶部输入条（输入区在卡片内，或者根本没有浮层）。
         case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
-             .json, .codec, .crypto, .imageTools, .colorPicker: ""
+             .devTools, .imageTools, .colorPicker: ""
         }
     }
 

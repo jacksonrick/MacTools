@@ -43,19 +43,55 @@ struct QWeatherClient: Sendable {
         async let now: NowResponse = get(path: "/v7/weather/now", location: location)
         let daily: DailyResponse? = try? await get(path: "/v7/weather/3d", location: location)
         let current = try await now
+        let today = daily?.daily?.first
+        return try makeSnapshot(
+            from: current,
+            highC: today.flatMap { Int($0.tempMax) },
+            lowC: today.flatMap { Int($0.tempMin) }
+        )
+    }
 
+    /// 天气窗口用：实时天气 + 未来 7 天逐日预报，一次并行发完。
+    ///
+    /// 7d 接口固定从今天开始返回 7 条，第一条就是今天，所以实时快照的今高低温
+    /// 也直接用第一条，不再额外请求 3d。
+    func report(location: String) async throws -> WeatherReport {
+        async let now: NowResponse = get(path: "/v7/weather/now", location: location)
+        async let weekly: DailyResponse = get(path: "/v7/weather/7d", location: location)
+        let current = try await now
+        let forecast = try await weekly
+
+        let days = (forecast.daily ?? []).compactMap { day -> WeatherForecastDay? in
+            guard let date = day.fxDate, !date.isEmpty,
+                  let high = Int(day.tempMax), let low = Int(day.tempMin) else { return nil }
+            return WeatherForecastDay(
+                date: date,
+                highC: high,
+                lowC: low,
+                iconCode: day.iconDay ?? "100",
+                text: day.textDay ?? ""
+            )
+        }
+        guard let today = days.first else {
+            // 7d 返回空数组 / 字段结构不对：不能拿一张空表糊弄窗口。
+            throw WeatherError.decoding
+        }
+        let snapshot = try makeSnapshot(from: current, highC: today.highC, lowC: today.lowC)
+        return WeatherReport(snapshot: snapshot, days: days)
+    }
+
+    private func makeSnapshot(from current: NowResponse, highC: Int?, lowC: Int?) throws -> WeatherSnapshot {
         guard let payload = current.now, let temp = Int(payload.temp) else {
             // code 是 200 却拿不到 now：响应结构不对（多半是域名指错了）。
             throw current.code == "200" ? WeatherError.decoding : WeatherError.api(current.code)
         }
-        let today = daily?.daily?.first
         return WeatherSnapshot(
             tempC: temp,
             feelsLikeC: payload.feelsLike.flatMap { Int($0) },
             text: payload.text,
             iconCode: payload.icon,
-            highC: today.flatMap { Int($0.tempMax) },
-            lowC: today.flatMap { Int($0.tempMin) },
+            highC: highC,
+            lowC: lowC,
             humidity: payload.humidity.flatMap { Int($0) },
             updatedAt: Date()
         )
@@ -75,7 +111,16 @@ struct QWeatherClient: Sendable {
         let label = first.adm1.isEmpty || first.adm1 == first.name
             ? first.name
             : "\(first.adm1)·\(first.name)"
-        return ResolvedCity(id: first.id, label: label, name: first.name)
+        return ResolvedCity(
+            id: first.id,
+            label: label,
+            name: first.name,
+            displayName: ResolvedCity.displayName(
+                province: first.adm1,
+                city: first.adm2,
+                name: first.name
+            )
+        )
     }
 
     // MARK: - 传输
@@ -146,6 +191,9 @@ struct QWeatherClient: Sendable {
         struct Day: Decodable {
             let tempMax: String
             let tempMin: String
+            let fxDate: String?
+            let iconDay: String?
+            let textDay: String?
         }
     }
 
@@ -157,9 +205,10 @@ struct QWeatherClient: Sendable {
             let name: String
             let id: String
             let adm1: String
+            let adm2: String
 
             private enum CodingKeys: String, CodingKey {
-                case name, id, adm1
+                case name, id, adm1, adm2
             }
 
             init(from decoder: Decoder) throws {
@@ -167,6 +216,7 @@ struct QWeatherClient: Sendable {
                 name = (try? container.decode(String.self, forKey: .name)) ?? ""
                 id = (try? container.decode(String.self, forKey: .id)) ?? ""
                 adm1 = (try? container.decode(String.self, forKey: .adm1)) ?? ""
+                adm2 = (try? container.decode(String.self, forKey: .adm2)) ?? ""
             }
         }
     }
@@ -180,6 +230,20 @@ struct ResolvedCity: Sendable, Equatable {
     let id: String
     let label: String
     let name: String
+    /// 省 + 市全称（"安徽省合肥市"），天气窗口标题用；直辖市不重复（"北京市"）。
+    let displayName: String
+
+    /// 直辖市 GeoAPI 的 adm1 / adm2 都是"北京市"，直接拼会变成"北京市北京市"。
+    static func displayName(province: String, city: String, name: String) -> String {
+        let provincePart = province.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cityPart = (city.isEmpty ? name : city).trimmingCharacters(in: .whitespacesAndNewlines)
+        if provincePart.isEmpty { return cityPart.isEmpty ? name : cityPart }
+        if cityPart.isEmpty { return provincePart }
+        if cityPart == provincePart || cityPart.hasPrefix(provincePart) || provincePart.hasPrefix(cityPart) {
+            return provincePart.count >= cityPart.count ? provincePart : cityPart
+        }
+        return provincePart + cityPart
+    }
 }
 
 /// 和风所有响应都带一个字符串 `code`。

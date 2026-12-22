@@ -6,7 +6,8 @@ import SwiftUI
 /// - `page`：有独立浮层（剪贴板 / 翻译 / 计算器）
 /// - `action`：点一下直接执行，没有浮层（截图直接进入选区、取色直接进全屏取色）
 /// - `widget`：自身就是完整内容，点它没有第二层（日历只显示本月月历、系统监控只显示读数）
-/// - `window`：需要常规 mac 窗口与键盘，抢焦点、有主菜单、人工关闭（JSON / 编解码 / 加解密 / SSH / 图片工具）
+/// - `window`：点格子开常规 mac 窗口（开发工具 / SSH / 图片工具 / 天气）
+///   —— 天气格子本身仍是组件卡，但点一下要开 7 天预报窗口，所以归到这一类
 ///
 /// 新增模块只能**追加在末尾**：`makeDefault` 按 `allCases` 顺序落位，
 /// 插在中间会让所有老用户的默认布局位移。
@@ -15,16 +16,15 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
     case screenshot
     case translation
     case calculator
-    case json
     case calendar
     case quickApps
     case systemMonitor
     case weather
     case ssh
-    case codec
-    case crypto
     case imageTools
     case colorPicker
+    /// JSON / 编解码 / 加解密聚合成一扇「开发工具」窗口（一级标签切换）。
+    case devTools
 
     var id: String { rawValue }
 
@@ -34,16 +34,14 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .screenshot: "截图"
         case .translation: "翻译"
         case .calculator: "计算器"
-        case .json: "JSON"
         case .calendar: "日历"
         case .quickApps: "快捷应用"
         case .systemMonitor: "系统监控"
         case .weather: "天气"
         case .ssh: "SSH"
-        case .codec: "编解码"
-        case .crypto: "加解密"
         case .imageTools: "图片工具"
         case .colorPicker: "取色"
+        case .devTools: "开发工具"
         }
     }
 
@@ -53,16 +51,14 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .screenshot: "camera.viewfinder"
         case .translation: "character.bubble"
         case .calculator: "equal.square"
-        case .json: "curlybraces"
         case .calendar: "calendar"
         case .quickApps: "square.grid.2x2"
         case .systemMonitor: "gauge.with.dots.needle.33percent"
         case .weather: "cloud.sun.fill"
         case .ssh: "terminal"
-        case .codec: "arrow.left.arrow.right"
-        case .crypto: "lock.shield"
         case .imageTools: "photo"
         case .colorPicker: "eyedropper"
+        case .devTools: "hammer"
         }
     }
 
@@ -73,16 +69,14 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .screenshot: "直接进入选区"
         case .translation: "划词即译"
         case .calculator: "实时求值"
-        case .json: "格式化与折叠"
         case .calendar: "本月月历"
         case .quickApps: "一键启动"
         case .systemMonitor: "CPU · 内存 · 磁盘 · 网速"
-        case .weather: "当前天气与高低温"
+        case .weather: "当前天气 · 未来 7 天"
         case .ssh: "主机 · 终端 · SFTP"
-        case .codec: "URL · Base64 · Unicode · JWT"
-        case .crypto: "摘要 · AES · RSA"
-        case .imageTools: "格式转换 · Base64 还原"
+        case .imageTools: "格式转换 · Base64 图片 · 二维码"
         case .colorPicker: "全屏取色即复制"
+        case .devTools: "JSON · 编解码 · 加解密"
         }
     }
 
@@ -93,27 +87,27 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
         case .screenshot: .indigo
         case .translation: .teal
         case .calculator: .orange
-        case .json: .purple
         case .calendar: .red
         case .quickApps: .green
         case .systemMonitor: .cyan
         case .weather: .blue
         case .ssh: .blue
-        case .codec: .mint
-        case .crypto: .pink
         case .imageTools: .yellow
         case .colorPicker: .orange
+        // 沿用原 JSON 的紫色：升级后首行第 5 格看起来还是「那个工具」。
+        case .devTools: .purple
         }
     }
 
     var presentation: ModulePresentation {
         switch self {
         case .screenshot, .colorPicker: .action
-        case .calendar, .systemMonitor, .weather: .widget
+        case .calendar, .systemMonitor: .widget
         // 工作台型工具：左边贴原文、右边看结果，需要长期开着来回比对，
         // 浮层那套「失焦即收」会把正在核对的内容一起收掉，所以走常规窗口。
-        // 编解码 / 加解密与 JSON 同一套外壳（`WorkbenchShell` / `ToolWindowController`）。
-        case .ssh, .imageTools, .json, .codec, .crypto: .window
+        // JSON / 编解码 / 加解密已合并进「开发工具」一扇窗口（同一套 ToolWindowController 骨架）。
+        // 天气也是窗口型：格子只显示实时天气，点一下开 7 天预报窗口。
+        case .weather, .ssh, .imageTools, .devTools: .window
         default: .page
         }
     }
@@ -144,12 +138,12 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
     /// 网格不跳、快捷键已移除。所以它也不该出现在「快捷键」页里。
     ///
     /// 注意 `.window` **不必然**是 `false`：SSH 是 3×1 组件卡（卡片自己渲染，点击由卡片内部
-    /// 处理）所以 false；图片工具是 1×1 图标卡，点击必须转发给 `activate` → `router.open`，
+    /// 处理）所以 false；图片工具 / 开发工具是 1×1 图标卡，点击必须转发给 `activate` → `router.open`，
     /// 所以是 **true**。写成 false 的表现是「点了图标什么都不发生」，且不报错。
     var opensPageFromGrid: Bool {
         switch self {
-        case .calendar, .quickApps, .systemMonitor, .weather, .ssh: false
-        case .imageTools: true
+        case .calendar, .quickApps, .systemMonitor, .ssh: false
+        case .imageTools, .devTools: true
         default: true
         }
     }
@@ -157,7 +151,7 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
     /// 浮层顶部是否显示输入框。
     ///
     /// 只有「输入就是一句话」的浮层才要顶部那条单行 `NSTextField`。
-    /// 工作台型工具（JSON / 编解码 / 加解密）都是 false：它们的输入在窗口里自己的多行编辑器上。
+    /// 工作台型工具（开发工具）都是 false：它们的输入在窗口里自己的多行编辑器上。
     var usesTextInput: Bool {
         switch self {
         case .clipboard, .translation, .calculator, .quickApps: true
@@ -173,10 +167,12 @@ enum ModuleID: String, CaseIterable, Codable, Identifiable, Sendable {
     ///
     /// 所以老的 5 个标 true（照旧占首行），新增的 4 个标 false，让它们排在组件之后、
     /// 补进第 4 行 SSH 右侧的空位 —— 现有 9 个格子的落位一格都不用动。
+    ///
+    /// 开发工具接着占原 JSON 的首行位置（第 5 格），首行仍然是 5 个图标。
     var prefersLeadingRow: Bool {
         switch self {
-        case .clipboard, .screenshot, .translation, .calculator, .json: true
-        case .codec, .crypto, .imageTools, .colorPicker: false
+        case .clipboard, .screenshot, .translation, .calculator, .devTools: true
+        case .imageTools, .colorPicker: false
         // 组件型不参与这条分支（`cellCount > 1` 已被过滤），返回值无实际作用。
         case .calendar, .quickApps, .systemMonitor, .weather, .ssh: true
         }

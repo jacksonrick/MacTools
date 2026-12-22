@@ -173,10 +173,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 case "quickApps": environment.router.open(.quickApps)
                 case "json", "json-collapsed", "json-java", "json-python", "json-empty":
-                    // 抓 JSON 工作台版式用：灌一段嵌套对象，直接开窗口。
+                    // 抓 JSON 页版式用：灌一段嵌套对象，直接开开发工具窗口并停在一级 JSON 标签。
                     // `json-collapsed` 折起第一个块；`json-java` / `json-python` 切到代码生成；
                     // `json-empty` 留着看空态（含「载入示例」入口）。
-                    environment.jsonWindow.show()
+                    environment.devToolsWindow.show(section: .json)
                     if state != "json-empty" {
                         environment.json.updateSource(
                             "{\"name\":\"MacTools\",\"version\":\"1.0.0\",\"tags\":[\"macos\",\"swift\",\"utility\"],\"nested\":{\"deep\":{\"value\":42,\"enabled\":true}},\"count\":1234,\"ratio\":0.85}"
@@ -191,13 +191,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     } else if state == "json-python" {
                         environment.json.setOutputKind(.python)
                     }
-                    if let window = NSApp.windows.first(where: { $0.title == "MacTools JSON" }) {
+                    if let window = NSApp.windows.first(where: { $0.title == "MacTools 开发工具" }) {
                         target = window
                     }
                 case "codec", "codec-base64", "codec-unicode", "codec-jwt":
                     // 抓四页版式用：先开窗口，再摆状态。
                     // 顺序不能反 —— `input` 的读写都落在当前页签的槽位上。
-                    environment.codecWindow.show()
+                    environment.devToolsWindow.show(section: .codec)
                     switch state {
                     case "codec-base64":
                         environment.codec.tab = .base64
@@ -213,11 +213,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         environment.codec.input =
                             "https://example.com/search?q=mac tools&lang=zh-CN#results"
                     }
-                    if let window = NSApp.windows.first(where: { $0.title == "MacTools 编解码" }) {
+                    if let window = NSApp.windows.first(where: { $0.title == "MacTools 开发工具" }) {
                         target = window
                     }
                 case "crypto", "crypto-aes", "crypto-rsa":
-                    environment.cryptoWindow.show()
+                    environment.devToolsWindow.show(section: .crypto)
                     switch state {
                     case "crypto-aes":
                         environment.crypto.tab = .aes
@@ -237,17 +237,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         environment.crypto.tab = .hash
                         environment.crypto.hashInput = "MacTools"
                     }
-                    if let window = NSApp.windows.first(where: { $0.title == "MacTools 加解密" }) {
+                    if let window = NSApp.windows.first(where: { $0.title == "MacTools 开发工具" }) {
                         target = window
                     }
-                case "imageTools", "imageTools-base64", "imageTools-jpeg", "imageTools-palette":
+                case "imageTools", "imageTools-base64", "imageTools-base64-encode",
+                     "imageTools-jpeg", "imageTools-palette",
+                     "imageTools-qr", "imageTools-qr-recognize":
                     environment.openToolWindow(.imageTools)
                     if let url = ImageDebugSeed.writeSamplePNG() {
                         switch state {
                         case "imageTools-base64":
                             environment.imageTools.model.tab = .base64
+                            environment.imageTools.model.base64Direction = .decode
                             if let text = ImageDebugSeed.sampleBase64(from: url) {
                                 environment.imageTools.model.base64Text = text
+                            }
+                        case "imageTools-base64-encode":
+                            environment.imageTools.model.tab = .base64
+                            environment.imageTools.model.base64Direction = .encode
+                            environment.imageTools.model.loadBase64Source(url: url)
+                        case "imageTools-qr":
+                            environment.imageTools.model.tab = .qr
+                            environment.imageTools.model.qr.mode = .generate
+                            environment.imageTools.model.qr.text = "https://mactools.dev"
+                        case "imageTools-qr-recognize":
+                            environment.imageTools.model.tab = .qr
+                            environment.imageTools.model.qr.mode = .recognize
+                            if let qrURL = ImageDebugSeed.writeSampleQR("MacTools 二维码识别") {
+                                environment.imageTools.model.qr.load(url: qrURL)
                             }
                         case "imageTools-jpeg":
                             // 一步到位：转格式 + 缩放 + 降质量，验证合并后的单次编码。
@@ -271,12 +288,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         case .convert:
                             busy = model.outputByteCount == nil && model.conversionError == nil
                         case .base64:
-                            busy = model.decoded == nil && model.base64Error == nil
+                            busy = model.base64Direction == .decode
+                                ? model.decoded == nil && model.base64Error == nil
+                                : model.base64Source == nil && model.base64EncodeError == nil
+                        case .qr:
+                            switch model.qr.mode {
+                            case .generate:
+                                busy = !model.qr.text.isEmpty
+                                    && model.qr.qrPNG == nil && model.qr.generateError == nil
+                            case .recognize:
+                                busy = model.qr.source != nil && model.qr.isRecognizing
+                            }
                         }
                         if !busy { break }
                         try? await Task.sleep(for: .milliseconds(150))
                     }
                     if let window = NSApp.windows.first(where: { $0.title == "MacTools 图片工具" }) {
+                        target = window
+                    }
+                case "weather-window":
+                    // 配合 MACTOOLS_DEBUG_WEATHER=1 用假数据检查 7 天预报窗口版式。
+                    environment.openToolWindow(.weather)
+                    if let window = NSApp.windows.first(where: { $0.title == "MacTools 天气" }) {
                         target = window
                     }
                 case "colorPicker", "colorPicker-stress", "colorPicker-warp", "colorPicker-multi":

@@ -118,6 +118,16 @@ final class JSONController {
 
     var statusIsError: Bool { errorMessage != nil }
 
+    /// 页脚常驻提示。页签切换不绑快捷键，只留窗口里看不出来的动作键。
+    var hintText: String {
+        switch outputKind {
+        case .pretty:
+            "⌘↩ 重算 · 点行号折叠 · ⌘⇧U 去转义 · ⌘⇧C 复制"
+        case .minified, .java, .python:
+            "⌘↩ 重算 · ⌘⇧U 去转义 · ⌘⇧C 复制"
+        }
+    }
+
     // MARK: - 输入
 
     /// 编辑器回写。所有改动都从这里进，保证「改了就重算」只有一条路径。
@@ -226,6 +236,43 @@ final class JSONController {
     func loadSample() {
         source = Self.sample
         refresh()
+    }
+
+    // MARK: - 窗口内按键
+
+    /// 由开发工具窗口转发进来（标签切换不绑快捷键）。
+    /// `⌘↩` 由窗口层单独接（要判断当前是不是 JSON 页）。
+    func handleAction(_ key: HUDKey) -> Bool {
+        switch key {
+        case .commandShift(let character):
+            switch character {
+            case "u":
+                unescapeInPlace()
+                return true
+            case "c":
+                copyOutput()
+                return true
+            default:
+                return false
+            }
+        default:
+            return false
+        }
+    }
+
+    /// 关窗清空内部数据（一级标签停在哪由 `DevToolsController` 记着）。
+    /// 输出形态 / 根类型名这类选项也回到默认，下次打开是一张白纸。
+    func reset() {
+        refreshTask?.cancel()
+        toastTask?.cancel()
+        source = ""
+        outputKind = .pretty
+        rootName = "Root"
+        javaGetters = true
+        autoRefresh = true
+        toast = nil
+        errorMessage = nil
+        clearOutput()
     }
 
     // MARK: - 折叠

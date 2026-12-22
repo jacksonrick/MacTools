@@ -25,6 +25,13 @@ final class WeatherStore {
 
     private(set) var snapshot: WeatherSnapshot?
     private(set) var phase: Phase = .idle
+    /// 未来 7 天逐日预报：只在内存里，天气窗口每次打开都重新拉，不走缓存。
+    private(set) var forecast: [WeatherForecastDay] = []
+    private(set) var forecastUpdatedAt: Date?
+    /// 天气窗口正在向接口要最新数据（不区分后台定时刷新）。
+    private(set) var isRefreshing = false
+    /// 天气窗口的本次刷新错误。和 `phase` 分开：网格的定时刷新失败不该污染窗口里的旧预报。
+    private(set) var refreshError: String?
     /// 解析出来的城市（"北京市·北京"），设置页和测试连接要给用户看这个。
     private(set) var cityLabel: String = ""
 
@@ -48,9 +55,20 @@ final class WeatherStore {
         // 没有 Key 也要能看版式：和系统监控那次一样，用一个假快照把格子渲染出来。
         if ProcessInfo.processInfo.environment["MACTOOLS_DEBUG_WEATHER"] == "1" {
             snapshot = WeatherSnapshot(
-                tempC: 26, feelsLikeC: 24, text: "多云", iconCode: "101",
-                highC: 30, lowC: 21, humidity: 42, updatedAt: Date(), cityName: "上海"
+                tempC: 4, feelsLikeC: 2, text: "晴朗", iconCode: "100",
+                highC: 8, lowC: 2, humidity: 42,
+                updatedAt: Date().addingTimeInterval(-180), cityName: "合肥"
             )
+            forecast = [
+                WeatherForecastDay(date: "2026-12-22", highC: 8, lowC: 2, iconCode: "100", text: "晴"),
+                WeatherForecastDay(date: "2026-12-23", highC: 9, lowC: 2, iconCode: "101", text: "多云"),
+                WeatherForecastDay(date: "2026-12-24", highC: 5, lowC: 0, iconCode: "305", text: "小雨"),
+                WeatherForecastDay(date: "2026-12-25", highC: 7, lowC: -4, iconCode: "100", text: "晴"),
+                WeatherForecastDay(date: "2026-12-26", highC: 3, lowC: -5, iconCode: "100", text: "晴"),
+                WeatherForecastDay(date: "2026-12-27", highC: 7, lowC: -4, iconCode: "100", text: "晴"),
+                WeatherForecastDay(date: "2026-12-28", highC: 6, lowC: -3, iconCode: "102", text: "少云"),
+            ]
+            forecastUpdatedAt = Date().addingTimeInterval(-180)
         }
         #endif
         cityLabel = settings.weatherResolvedLabel
@@ -72,11 +90,41 @@ final class WeatherStore {
         refreshIfNeeded()
     }
 
-    /// 冷却到了才请求。
+    /// 冷却到了才请求（网格的定时刷新）。
     func refreshIfNeeded(force: Bool = false) {
+        refresh(force: force, withForecast: false)
+    }
+
+    /// 点击天气组件打开窗口时调用：**无视 10 分钟冷却、取消在途请求**，
+    /// 直接向接口要一份最新的实时 + 7 天预报，而不是把上次的结果再摆一遍。
+    func refreshNow() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["MACTOOLS_DEBUG_WEATHER"] == "1" {
+            refreshError = nil
+            isRefreshing = false
+            return
+        }
+        #endif
+        refresh(force: true, withForecast: true)
+    }
+
+    private func refresh(force: Bool, withForecast: Bool) {
+        if force {
+            // 先推进代次再取消：被取消的那次结束时不会覆盖新任务的状态。
+            generation += 1
+            task?.cancel()
+            task = nil
+            isRefreshing = false
+        }
         guard task == nil else { return }
         guard isConfigured else {
-            phase = .failed(WeatherError.notConfigured.errorDescription ?? "未配置")
+            let message = WeatherError.notConfigured.errorDescription ?? "未配置"
+            phase = .failed(message)
+            if withForecast {
+                forecast = []
+                forecastUpdatedAt = nil
+                refreshError = message
+            }
             return
         }
         if !force, let lastAttemptAt,
@@ -85,8 +133,15 @@ final class WeatherStore {
         }
         generation += 1
         let current = generation
+        if withForecast {
+            // 窗口刷新不展示旧预报：清掉上一次的数据，等接口返回最新的一份。
+            forecast = []
+            forecastUpdatedAt = nil
+            refreshError = nil
+            isRefreshing = true
+        }
         task = Task { [weak self] in
-            await self?.performRefresh(generation: current)
+            await self?.performRefresh(generation: current, withForecast: withForecast)
         }
     }
 
@@ -96,6 +151,8 @@ final class WeatherStore {
         generation += 1
         task?.cancel()
         task = nil
+        isRefreshing = false
+        refreshError = nil
         if isVisible { refreshIfNeeded(force: true) }
     }
 
@@ -118,20 +175,36 @@ final class WeatherStore {
 
     // MARK: - 请求
 
-    private func performRefresh(generation current: Int) async {
+    private func performRefresh(generation current: Int, withForecast: Bool) async {
         phase = .loading
         lastAttemptAt = Date()
         defer {
-            if current == generation { task = nil }
+            if current == generation {
+                task = nil
+                isRefreshing = false
+            }
         }
 
         do {
             let location = try await resolveLocation(force: false)
+            guard current == generation, !Task.isCancelled else { return }
             let client = QWeatherClient(host: settings.weatherAPIHost, key: settings.weatherAPIKey)
-            let fresh = try await client.snapshot(location: location)
-            commit(fresh)
+            if withForecast {
+                let report = try await client.report(location: location)
+                guard current == generation, !Task.isCancelled else { return }
+                commit(report.snapshot)
+                forecast = report.days
+                forecastUpdatedAt = Date()
+                refreshError = nil
+            } else {
+                let fresh = try await client.snapshot(location: location)
+                guard current == generation, !Task.isCancelled else { return }
+                commit(fresh)
+            }
         } catch {
+            guard current == generation, !Task.isCancelled else { return }
             let message = (error as? WeatherError)?.errorDescription ?? error.localizedDescription
+            if withForecast { refreshError = message }
             phase = .failed(message)
             // 失败也保留旧快照：显示的 26° 虽然旧，但比一个 "—°" 有用。
         }
@@ -151,7 +224,10 @@ final class WeatherStore {
             let samePlace = settings.weatherResolvedID == city
             settings.weatherResolvedID = city
             settings.weatherResolvedLabel = city
-            if !samePlace { settings.weatherResolvedName = "" }
+            if !samePlace {
+                settings.weatherResolvedName = ""
+                settings.weatherResolvedDisplay = ""
+            }
             cityLabel = city
             return city
         }
@@ -163,9 +239,14 @@ final class WeatherStore {
             // 老存档只有 ID 和带省份的展示名（纯城市名是后来才加的），所以缓存命中时
             // 城市名可能是空的 —— 补一次 GeoAPI 把名字填上。失败就照旧用缓存，
             // 别为了右下角一行小字把整次天气刷新挂掉。
-            if settings.weatherResolvedName.isEmpty,
+            if settings.weatherResolvedName.isEmpty || settings.weatherResolvedDisplay.isEmpty,
                let resolved = try? await client.lookup(city: city) {
-                settings.weatherResolvedName = resolved.name
+                if settings.weatherResolvedName.isEmpty {
+                    settings.weatherResolvedName = resolved.name
+                }
+                if settings.weatherResolvedDisplay.isEmpty {
+                    settings.weatherResolvedDisplay = resolved.displayName
+                }
             }
             return cached
         }
@@ -174,6 +255,7 @@ final class WeatherStore {
         settings.weatherResolvedID = resolved.id
         settings.weatherResolvedLabel = resolved.label
         settings.weatherResolvedName = resolved.name
+        settings.weatherResolvedDisplay = resolved.displayName
         settings.weatherResolvedCity = city
         cityLabel = resolved.label
         return resolved.id
@@ -215,6 +297,21 @@ final class WeatherStore {
     var iconName: String {
         guard let snapshot else { return "cloud.fill" }
         return WeatherGlyph.symbol(for: snapshot.iconCode)
+    }
+
+    /// 天气窗口标题用的城市全称（"安徽省合肥市"）。
+    ///
+    /// 老存档只有 `resolvedLabel`（"安徽省·合肥"）没有全称，拼不出"合肥市"，
+    /// 至少去掉分隔符；纯 LocationID 时退化为用户填的那个值。
+    var cityDisplayName: String {
+        let display = settings.weatherResolvedDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !display.isEmpty { return display }
+        let label = settings.weatherResolvedLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !label.isEmpty {
+            return label.replacingOccurrences(of: "·", with: "")
+        }
+        if let name = snapshot?.cityName, !name.isEmpty { return name }
+        return settings.weatherCity.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 右下角的 "上海 · 22:13"。

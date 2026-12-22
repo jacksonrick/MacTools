@@ -129,6 +129,15 @@ final class SFTPSession: SSHTab {
     var transfer: Transfer = .idle
     /// 一行的错误提示（目录没权限、删除失败……），不弹窗。
     var notice: String?
+    /// 本地那栏自己的问题（读不出来 / 没权限）。
+    ///
+    /// **不能和 `notice` 共用**：`reloadRemote()` 成功时会 `notice = nil`，而它在
+    /// `connect()` 里紧跟着 `loadLocal()` 跑 —— 本地那栏的"没有权限"刚写进去就被抹掉，
+    /// 用户看到的只剩"这个目录是空的"（`~/Documents` 明明有一堆文件）。两件事分开存。
+    var localNotice: String?
+    /// 目录里其实有东西，只是全是点文件、被「隐藏点文件」挡掉了。
+    /// 空列表要能说清是哪一种"空"，否则用户第一反应是工具坏了。
+    var localOnlyHiddenFiles: Bool = false
     /// 常用目录来自 store（全局一份、落库），这里只读。
     var bookmarks: [String] { store.bookmarks }
 
@@ -232,32 +241,103 @@ final class SFTPSession: SSHTab {
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
         var options: FileManager.DirectoryEnumerationOptions = []
         if !showsHiddenLocal { options.insert(.skipsHiddenFiles) }
-        let items = (try? FileManager.default.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: keys,
-            options: options
-        )) ?? []
 
-        localItems = items.compactMap { itemURL -> LocalItem? in
-            let values = try? itemURL.resourceValues(forKeys: Set(keys))
-            let isDirectory = values?.isDirectory ?? false
-            return LocalItem(
-                url: itemURL,
-                name: itemURL.lastPathComponent,
-                isDirectory: isDirectory,
-                size: UInt64(values?.fileSize ?? 0),
-                modified: values?.contentModificationDate
+        // 不再用 `try?` 把错误吞成空数组：`~/Documents`、`~/Desktop`、`~/Downloads`
+        // 是 TCC（隐私与安全性 › 文件与文件夹）保护的目录，被拒时 `contentsOfDirectory`
+        // 直接抛 EPERM，吞掉之后界面上和"空目录"完全一样，用户只会以为工具坏了。
+        do {
+            let items = try FileManager.default.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: keys,
+                options: options
             )
-        }
-        .sorted { left, right in
-            if left.isDirectory != right.isDirectory { return left.isDirectory }
-            return left.name.localizedStandardCompare(right.name) == .orderedAscending
-        }
-
-        if localItems.isEmpty, !FileManager.default.isReadableFile(atPath: url.path) {
-            notice = "没有权限读取 \(url.path)。"
+            localItems = items.compactMap { itemURL -> LocalItem? in
+                let values = try? itemURL.resourceValues(forKeys: Set(keys))
+                let isDirectory = values?.isDirectory ?? false
+                return LocalItem(
+                    url: itemURL,
+                    name: itemURL.lastPathComponent,
+                    isDirectory: isDirectory,
+                    size: UInt64(values?.fileSize ?? 0),
+                    modified: values?.contentModificationDate
+                )
+            }
+            .sorted { left, right in
+                if left.isDirectory != right.isDirectory { return left.isDirectory }
+                return left.name.localizedStandardCompare(right.name) == .orderedAscending
+            }
+            localNotice = nil
+            localOnlyHiddenFiles = localItems.isEmpty
+                && !showsHiddenLocal
+                && Self.hasOnlyHiddenEntries(at: url)
+        } catch {
+            localItems = []
+            localOnlyHiddenFiles = false
+            localNotice = Self.describeLocalFailure(error, at: url)
         }
     }
+
+    /// 打开「隐私与安全性 › 文件与文件夹」。
+    ///
+    /// 直接用系统给的深链落到那一页，比让用户自己在设置里找三级目录靠谱。
+    func openFilesAndFoldersSettings() {
+        if let deepLink = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"),
+           NSWorkspace.shared.open(deepLink) { return }
+        // 极少数系统版本上这个锚点会被忽略：退回隐私与安全性首页，至少还在那一层。
+        if let fallback = URL(string: "x-apple.systempreferences:com.apple.preference.security") {
+            NSWorkspace.shared.open(fallback)
+        }
+    }
+
+    /// 目录里是不是"只有点文件"（`.env` / `.gitignore` 之类）。
+    private static func hasOnlyHiddenEntries(at url: URL) -> Bool {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return false }
+        return !names.isEmpty && names.allSatisfy { $0.hasPrefix(".") }
+    }
+
+    /// 本地目录读不出来时，给一句能照着做的话。
+    ///
+    /// 关键是把"被系统拦了"和"真的读不到"分开：
+    /// - 被 TCC 拦（EPERM）：说清是哪个文件夹、去哪个开关、要不要重启；
+    /// - 其它错误：原文照搬，附上 domain + code，复现时能对上号。
+    static func describeLocalFailure(_ error: Error, at url: URL) -> String {
+        let nsError = error as NSError
+        let protected = ProtectedFolder.title(for: url)
+        // POSIX 兜底：外置卷 / 网络卷有时直接抛 EPERM 而不是 Cocoa 的 257。
+        let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+        let rootDomain = underlying?.domain ?? nsError.domain
+        let rootCode = underlying?.code ?? nsError.code
+        let denied = (nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoPermissionError)
+            || (rootDomain == NSPOSIXErrorDomain && (rootCode == EPERM || rootCode == EACCES))
+
+        guard denied else {
+            return "读不出「\(url.lastPathComponent)」：\(nsError.localizedDescription)（\(nsError.domain) \(nsError.code)）"
+        }
+
+        let subject = protected ?? "这个目录"
+        return """
+        系统没有允许 MacTools 读取\(subject)。
+
+        去 系统设置 › 隐私与安全性 › 文件与文件夹，把 MacTools 的\(subject)打开，再点「重试」。
+        开关本来就是开的就退出重开一次 MacTools —— 授权可能记在了换签名之前的旧副本上。
+
+        （\(nsError.domain) \(nsError.code)）
+        """
+    }
+
+    /// 受「文件与文件夹」保护的那几个目录，只用来把错误说成人话。
+    private enum ProtectedFolder {
+        static func title(for url: URL) -> String? {
+            let path = url.standardizedFileURL.path
+            let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+            if path == home + "/Documents" { return "「文稿」文件夹" }
+            if path == home + "/Desktop" { return "「桌面」文件夹" }
+            if path == home + "/Downloads" { return "「下载」文件夹" }
+            if path.hasPrefix("/Volumes/") { return "外置卷宗" }
+            return nil
+        }
+    }
+
 
     func openLocal(_ item: LocalItem) {
         if item.isDirectory {
@@ -363,6 +443,27 @@ final class SFTPSession: SSHTab {
             } else {
                 try await connection.upload(url, to: destination, progress: progress)
             }
+        } onFinish: { [weak self] in
+            await self?.reloadRemote()
+        }
+    }
+
+    /// 从访达拖到右栏：把这些文件 / 目录传到当前远端目录。
+    ///
+    /// 和 `uploadSelection` 只差"从哪儿知道要传什么"：拖拽一次可能带进来好几个
+    /// （文件、目录混着），所以整批算一次进度、报一次完成，不按单个文件刷。
+    /// 目录合并策略和单条上传一致：远端有同名目录就往里补，有同名文件就覆盖。
+    func upload(dropped urls: [URL]) {
+        let items = urls.filter(\.isFileURL)
+        guard !items.isEmpty else { return }
+        guard phase == .ready else {
+            notice = "连接已断开，先重连再上传。"
+            return
+        }
+        let destination = remotePath
+        let name = items.count == 1 ? items[0].lastPathComponent : "\(items.count) 项"
+        runTransfer(name: name) { [connection] progress in
+            try await connection.upload(items: items, to: destination, progress: progress)
         } onFinish: { [weak self] in
             await self?.reloadRemote()
         }

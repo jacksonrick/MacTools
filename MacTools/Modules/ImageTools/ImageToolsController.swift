@@ -3,7 +3,9 @@ import ImageIO
 import Observation
 import UniformTypeIdentifiers
 
-/// 图片工具窗口的模型：加载 → 转换（格式 / 缩放 / 质量 / 减色）→ 保存，以及 Base64 还原。
+/// 图片工具窗口的模型：加载 → 转换（格式 / 缩放 / 质量 / 减色）→ 保存，
+/// 以及「Base64 图片」两个方向（Base64 → 图片 / 图片 → Base64）。
+/// 二维码子工具的状态单独收在 `qr`（`QRCodeController`）里。
 ///
 /// 它是 `.window` 型而不是 `.page`，理由只有一条：**要拖拽**。
 /// 浮层模型下拖不进来 —— 按下鼠标那一刻 Finder 就抢走 key，`didResignKey` 后 160ms
@@ -19,13 +21,30 @@ final class ImageToolsController {
     enum Tab: String, CaseIterable, Identifiable {
         case convert
         case base64
+        case qr
 
         var id: String { rawValue }
 
         var title: String {
             switch self {
             case .convert: "转换 / 压缩"
-            case .base64: "Base64 还原"
+            case .base64: "Base64 图片"
+            case .qr: "二维码"
+            }
+        }
+    }
+
+    /// 「Base64 图片」页的两个方向。
+    enum Base64Direction: String, CaseIterable, Identifiable {
+        case decode
+        case encode
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .decode: "Base64 → 图片"
+            case .encode: "图片 → Base64"
             }
         }
     }
@@ -125,6 +144,20 @@ final class ImageToolsController {
         var sourceURL: URL
     }
 
+    /// 图片 → Base64 的输入与结果。
+    struct Base64Source {
+        var image: NSImage
+        var cgImage: CGImage
+        var fileName: String
+        var formatName: String
+        var mimeType: String
+        var pixelWidth: Int
+        var pixelHeight: Int
+        var byteCount: Int
+        /// 纯 Base64（不含 `data:` 前缀）。
+        var encoded: String
+    }
+
     /// 一次转换的结果。`NSImage` 不是 `Sendable`，用盒子带过并发边界。
     private struct Converted: @unchecked Sendable {
         let data: Data
@@ -165,11 +198,20 @@ final class ImageToolsController {
     /// 用户显式选过的输出目录。nil 表示跟着源文件走。
     private(set) var outputDirectory: URL?
 
-    // Base64 还原
+    // Base64 图片：解码（文本 → 图）
+    var base64Direction: Base64Direction = .decode
     var base64Text = "" { didSet { scheduleBase64Decode() } }
     private(set) var decoded: Base64Image.Loaded?
     private(set) var base64Error: String?
     private(set) var isDecodingBase64 = false
+
+    // Base64 图片：编码（图 → 文本）
+    var base64IncludesDataPrefix = false
+    private(set) var base64Source: Base64Source?
+    private(set) var base64EncodeError: String?
+
+    /// 二维码子工具（生成 / 识别）的状态与动作。
+    let qr: QRCodeController
 
     /// 最近一次操作的回执（保存成功、已复制等），2 秒后自动消失。
     private(set) var notice: String?
@@ -182,6 +224,7 @@ final class ImageToolsController {
     private static let outputDirectoryKey = "MacTools.imageTools.outputDirectory"
 
     init() {
+        self.qr = QRCodeController()
         if let path = UserDefaults.standard.string(forKey: Self.outputDirectoryKey) {
             outputDirectory = URL(fileURLWithPath: path, isDirectory: true)
         }
@@ -209,6 +252,14 @@ final class ImageToolsController {
     }
 
     var outputByteCount: Int? { outputData?.count }
+
+    /// 图片 → Base64 的最终文本（按是否带 `data:` 前缀组装）。
+    var base64OutputText: String {
+        guard let source = base64Source else { return "" }
+        return base64IncludesDataPrefix
+            ? "data:\(source.mimeType);base64,\(source.encoded)"
+            : source.encoded
+    }
 
     /// 能不能替换源文件：格式必须与原文件一致，否则写回去就是
     /// "扩展名叫 .png、内容是 JPEG"的文件 —— 别的软件打不开。
@@ -250,26 +301,45 @@ final class ImageToolsController {
     var statusText: String {
         if let notice { return notice }
 
-        if tab == .base64 {
+        switch tab {
+        case .base64:
+            if base64Direction == .encode {
+                if let base64EncodeError { return base64EncodeError }
+                guard let source = base64Source else {
+                    return "拖入或选择图片，转为 Base64（图片上限 1 MB）"
+                }
+                return "已转换 · \(source.fileName) · "
+                    + "\(Self.sizeText(source.byteCount)) → \(source.encoded.count) 字符"
+            }
             if let base64Error { return base64Error }
             guard let decoded else { return "粘贴 Base64 后自动还原（输入文本上限 1 MB）" }
             return "已还原 · \(decoded.pixelWidth)×\(decoded.pixelHeight) · "
                 + "\(decoded.formatName) · \(Self.sizeText(decoded.byteCount))"
-        }
 
-        guard let source else { return "拖入图片，或点击选择文件" }
-        if let conversionError { return conversionError }
-        guard let bytes = outputByteCount else {
-            return isConverting ? "正在转换…" : source.fileName
+        case .qr:
+            return qr.statusText
+
+        case .convert:
+            guard let source else { return "拖入图片，或点击选择文件" }
+            if let conversionError { return conversionError }
+            guard let bytes = outputByteCount else {
+                return isConverting ? "正在转换…" : source.fileName
+            }
+            let pixels = outputPixels.map { "\($0.width)×\($0.height) · " } ?? ""
+            let saving = savingLabel.map { " · \($0)" } ?? ""
+            return "\(pixels)\(Self.sizeText(source.byteCount)) → \(Self.sizeText(bytes))\(saving)"
         }
-        let pixels = outputPixels.map { "\($0.width)×\($0.height) · " } ?? ""
-        let saving = savingLabel.map { " · \($0)" } ?? ""
-        return "\(pixels)\(Self.sizeText(source.byteCount)) → \(Self.sizeText(bytes))\(saving)"
     }
 
     var isError: Bool {
-        if tab == .base64 { return base64Error != nil }
-        return conversionError != nil
+        switch tab {
+        case .base64:
+            return base64Direction == .encode ? base64EncodeError != nil : base64Error != nil
+        case .qr:
+            return qr.isError
+        case .convert:
+            return conversionError != nil
+        }
     }
 
     static func sizeText(_ bytes: Int) -> String {
@@ -701,6 +771,86 @@ final class ImageToolsController {
         base64Text = string
     }
 
+    // MARK: - 图片 → Base64
+
+    /// 载入图片并转成 Base64。失败时返回原因，同时在状态行报出来。
+    @discardableResult
+    func loadBase64Source(url: URL) -> String? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let fileSize = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        guard fileSize <= Base64Image.maxImageBytes else {
+            base64Source = nil
+            base64EncodeError = "图片超过 1 MB 上限（当前 \(Self.sizeText(fileSize))），没有转换"
+            return base64EncodeError
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            base64Source = nil
+            base64EncodeError = "读不出这张图：\(url.lastPathComponent)"
+            return base64EncodeError
+        }
+        guard data.count <= Base64Image.maxImageBytes else {
+            base64Source = nil
+            base64EncodeError = "图片超过 1 MB 上限（当前 \(Self.sizeText(data.count))），没有转换"
+            return base64EncodeError
+        }
+
+        guard let imageSource = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
+            base64Source = nil
+            base64EncodeError = "读不出这张图：\(url.lastPathComponent)"
+            return base64EncodeError
+        }
+
+        let typeIdentifier = CGImageSourceGetType(imageSource) as String?
+        let utType = typeIdentifier.flatMap { UTType($0) }
+        let formatName = utType?.preferredFilenameExtension?.uppercased() ?? "IMG"
+        let mimeType = utType?.preferredMIMEType ?? "image/\(formatName.lowercased())"
+
+        base64Source = Base64Source(
+            image: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)),
+            cgImage: cgImage,
+            fileName: url.lastPathComponent,
+            formatName: formatName,
+            mimeType: mimeType,
+            pixelWidth: cgImage.width,
+            pixelHeight: cgImage.height,
+            byteCount: data.count,
+            encoded: data.base64EncodedString()
+        )
+        base64EncodeError = nil
+        return nil
+    }
+
+    func chooseBase64Image() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = Self.lastDirectory
+        panel.prompt = "打开"
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Self.lastDirectory = url.deletingLastPathComponent()
+        loadBase64Source(url: url)
+    }
+
+    func clearBase64Source() {
+        base64Source = nil
+        base64EncodeError = nil
+    }
+
+    func copyBase64Output() {
+        guard base64Source != nil else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(base64OutputText, forType: .string)
+        flash(base64IncludesDataPrefix ? "已复制 Base64（带 data: 前缀）" : "已复制 Base64")
+    }
+
     // MARK: - 拖拽
 
     /// 拖进来的文件。非图片**不加载、不弹 alert**，只在状态行内联提示 ——
@@ -711,8 +861,19 @@ final class ImageToolsController {
             flash("只支持图片文件（PNG / JPEG / GIF / HEIC / WebP）")
             return
         }
-        if let failure = load(url: url) {
-            conversionError = failure
+        // 拖到哪一页就喂给哪一页：图片工具的三个子工具都吃图片，
+        // 统一跳回「转换 / 压缩」会让人莫名其妙。
+        switch tab {
+        case .convert:
+            if let failure = load(url: url) {
+                conversionError = failure
+            }
+        case .base64:
+            base64Direction = .encode
+            loadBase64Source(url: url)
+        case .qr:
+            qr.mode = .recognize
+            qr.load(url: url)
         }
     }
 
@@ -761,7 +922,7 @@ final class ImageToolsController {
         }
     }
 
-    private static var lastDirectory: URL? {
+    static var lastDirectory: URL? {
         get {
             guard let path = UserDefaults.standard.string(forKey: lastDirectoryKey) else { return nil }
             return URL(fileURLWithPath: path, isDirectory: true)

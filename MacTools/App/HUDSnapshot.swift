@@ -168,7 +168,20 @@ enum ImageDebugSeed {
         }
     }
 
-    /// Base64 还原页的输入：整段放进一行，用来核「长文本折叠 + 1 MB 计数」。
+    /// 给「二维码识别」快照准备一张真二维码图片。
+    static func writeSampleQR(_ text: String) -> URL? {
+        guard let png = QRCodeCodec.renderPNG(text: text) else { return nil }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mactools-sample-qr.png")
+        do {
+            try png.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    /// Base64 图片页的输入：整段放进一行，用来核「长文本折叠 + 1 MB 计数」。
     static func sampleBase64(from url: URL) -> String? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return data.base64EncodedString()

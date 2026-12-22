@@ -245,7 +245,12 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_NSAppleEventsUsageDescription = "MacTools 需要通过 AppleScript 读取其他应用的选中文本，用于划词翻译。";
+				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "SFTP 双栏的左侧要列出「桌面」里的文件，才能把它们传到服务器。";
+				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "SFTP 双栏的左侧要列出「文稿」里的文件，才能把它们传到服务器。";
+				INFOPLIST_KEY_NSDownloadsFolderUsageDescription = "SFTP 双栏的左侧要列出「下载」里的文件，才能把它们传到服务器。";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "© 2026 MacTools. All rights reserved.";
+				INFOPLIST_KEY_NSNetworkVolumesUsageDescription = "SFTP 双栏的左侧要列出网络卷上的文件，才能把它们传到服务器。";
+				INFOPLIST_KEY_NSRemovableVolumesUsageDescription = "SFTP 双栏的左侧要列出外置磁盘上的文件，才能把它们传到服务器。";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -278,7 +283,12 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_NSAppleEventsUsageDescription = "MacTools 需要通过 AppleScript 读取其他应用的选中文本，用于划词翻译。";
+				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "SFTP 双栏的左侧要列出「桌面」里的文件，才能把它们传到服务器。";
+				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "SFTP 双栏的左侧要列出「文稿」里的文件，才能把它们传到服务器。";
+				INFOPLIST_KEY_NSDownloadsFolderUsageDescription = "SFTP 双栏的左侧要列出「下载」里的文件，才能把它们传到服务器。";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "© 2026 MacTools. All rights reserved.";
+				INFOPLIST_KEY_NSNetworkVolumesUsageDescription = "SFTP 双栏的左侧要列出网络卷上的文件，才能把它们传到服务器。";
+				INFOPLIST_KEY_NSRemovableVolumesUsageDescription = "SFTP 双栏的左侧要列出外置磁盘上的文件，才能把它们传到服务器。";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

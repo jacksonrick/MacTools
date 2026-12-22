@@ -56,8 +56,9 @@ actor ClipboardMonitor {
         guard let text = snapshot.text, !text.isEmpty else { return }
 
         do {
-            // 超长内容由 store 直接丢弃（不入库、也不截断）。这里刻意不做任何提示 ——
-            // 复制一段长日志就闪菜单栏图标属于纯噪音，已按要求去掉，与"截断"是两件事。
+            // 超长（超过「最多字符数」）/ 过短（低于「最少字符数」）的内容由 store 直接丢弃
+            // （不入库、也不截断）。这里刻意不做任何提示 —— 复制一段长日志就闪菜单栏图标
+            // 属于纯噪音，已按要求去掉，与"截断"是两件事。
             try await store.upsert(text: text)
         } catch {
             // 写入失败不打断主流程

@@ -393,8 +393,20 @@ actor SFTPConnection {
         progress: @escaping @Sendable (UInt64, UInt64) -> Void
     ) async throws {
         guard sftp != nil else { throw SFTPFailure.message("连接已断开。") }
+        try await upload(files: Self.localFiles(in: localURL), to: remotePath, progress: progress)
+    }
 
-        let files = Self.localFiles(in: localURL)
+    /// 递归上传一份已经列好的本地文件清单。
+    ///
+    /// 单独抽出来是为了**只扫一遍树**：拖一批东西进来时，外层要先算出总字节才能
+    /// 给出整批进度，那次扫描的结果直接拿来传，不必再走一遍 `localFiles`。
+    private func upload(
+        files: [LocalFile],
+        to remotePath: String,
+        progress: @escaping @Sendable (UInt64, UInt64) -> Void
+    ) async throws {
+        guard sftp != nil else { throw SFTPFailure.message("连接已断开。") }
+
         let total = files.reduce(UInt64(0)) { $0 + $1.size }
         try await ensureDirectory(remotePath)
 
@@ -414,6 +426,62 @@ actor SFTPConnection {
         // 空目录 / 全是空文件：也要给一次收尾回调，否则进度停在 0 不动。
         progress(min(done, max(total, done)), max(total, done))
     }
+
+    /// 一批本地项（文件 / 目录混着）传到同一个远端目录 —— 从访达拖进右栏走这里。
+    ///
+    /// 进度按**整批**累计字节算，不按单个文件报：一次拖 20 个文件时，
+    /// 每换一个文件进度条就归零跳一次，看起来像传了 20 遍。
+    func upload(
+        items: [URL],
+        to remoteDirectory: String,
+        progress: @escaping @Sendable (UInt64, UInt64) -> Void
+    ) async throws {
+        guard sftp != nil else { throw SFTPFailure.message("连接已断开。") }
+
+        // 先把每一项要传的东西点清：目录要递归列一遍才拿得到总字节，
+        // 顺带这份清单就是后面要传的东西，不用下一轮再扫一遍。
+        var plans: [Plan] = []
+        for url in items {
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            let destination = Self.join(remoteDirectory, url.lastPathComponent)
+            if isDirectory {
+                let files = Self.localFiles(in: url)
+                plans.append(Plan(url: url, destination: destination,
+                                  files: files, bytes: files.reduce(UInt64(0)) { $0 + $1.size }))
+            } else {
+                let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size]
+                    .flatMap { ($0 as? NSNumber)?.uint64Value } ?? 0
+                plans.append(Plan(url: url, destination: destination, files: nil, bytes: size))
+            }
+        }
+        let total = plans.reduce(UInt64(0)) { $0 + $1.bytes }
+
+        var done: UInt64 = 0
+        for plan in plans {
+            try Task.checkCancellation()
+            let base = done
+            if let files = plan.files {
+                try await upload(files: files, to: plan.destination) { sent, _ in
+                    progress(base + sent, max(total, base + sent))
+                }
+            } else {
+                try await upload(plan.url, to: plan.destination) { sent, _ in
+                    progress(base + sent, max(total, base + sent))
+                }
+            }
+            done += plan.bytes
+        }
+        progress(min(done, max(total, done)), max(total, done))
+    }
+
+    /// 拖进来的一个本地项：`files` 非 nil 表示它是目录（已列好清单）。
+    private struct Plan {
+        let url: URL
+        let destination: String
+        let files: [LocalFile]?
+        let bytes: UInt64
+    }
+
 
     /// 递归下载一个目录。
     ///

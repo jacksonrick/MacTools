@@ -18,6 +18,8 @@ enum ClipUpsertOutcome: Sendable {
     case stored
     case duplicate
     case skippedTooLong
+    /// 比「最少字符数」还短。默认不启用（0 = 不限制），开了才可能出现。
+    case skippedTooShort
 }
 
 /// 「顺带淘汰」的节流闸门：60s 内只放行一次。
@@ -48,19 +50,31 @@ final class EvictionGate: @unchecked Sendable {
 }
 
 /// 存储上限的可变快照（设置变更时由主线程更新，后台读取）。
+///
+/// 两个长度阈值都按**字符**（`String.count`，即用户眼里的"字数"）算，不按字节：
+/// 同一个上限下，中文能存 1000 字、英文也只能存 1000 字，比"100 KB 中文只有 3 万字"
+/// 更符合"我复制了一段文字"的直觉。
 final class ClipboardLimits: @unchecked Sendable {
     private let lock = NSLock()
-    private var storedMaxBytes: Int
+    private var storedMaxChars: Int
+    private var storedMinChars: Int
     private var storedMaxClips: Int
 
-    init(maxBytes: Int, maxClips: Int) {
-        storedMaxBytes = maxBytes
+    init(maxChars: Int, minChars: Int, maxClips: Int) {
+        storedMaxChars = maxChars
+        storedMinChars = minChars
         storedMaxClips = maxClips
     }
 
-    var maxBytes: Int {
+    var maxChars: Int {
         lock.lock(); defer { lock.unlock() }
-        return storedMaxBytes
+        return storedMaxChars
+    }
+
+    /// 0 = 不限制。
+    var minChars: Int {
+        lock.lock(); defer { lock.unlock() }
+        return storedMinChars
     }
 
     var maxClips: Int {
@@ -68,9 +82,10 @@ final class ClipboardLimits: @unchecked Sendable {
         return storedMaxClips
     }
 
-    func update(maxBytes: Int, maxClips: Int) {
+    func update(maxChars: Int, minChars: Int, maxClips: Int) {
         lock.lock(); defer { lock.unlock() }
-        storedMaxBytes = maxBytes
+        storedMaxChars = maxChars
+        storedMinChars = minChars
         storedMaxClips = maxClips
     }
 }
@@ -104,12 +119,18 @@ final class ClipboardStore: Sendable {
 
     // MARK: 写入
 
-    /// 长度超限跳过（不截断）；重复内容只更新 lastSeenAt / pasteCount。
+    /// 长度超限跳过（不截断）；太短（低于「最少字符数」）同样跳过；重复内容只更新
+    /// lastSeenAt / pasteCount。
+    ///
+    /// 两头都按**字符数**判：`text.count` 数的是"用户看到的字"（emoji、组合字符算一个），
+    /// 拿字节数当"字数"会让中文用户的上限缩水到三分之一。
     @discardableResult
     func upsert(text: String) async throws -> ClipUpsertOutcome {
-        let byteCount = text.utf8.count
-        let maxBytes = limits.maxBytes
-        guard byteCount <= maxBytes else { return .skippedTooLong }
+        let length = text.count
+        guard length <= limits.maxChars else { return .skippedTooLong }
+        // 0 = 不限制；大于 0 时要求「达到」这个长度（含）才收。
+        let minChars = limits.minChars
+        guard minChars == 0 || length >= minChars else { return .skippedTooShort }
 
         let hash = SHA256.hash(data: Data(text.utf8))
             .map { String(format: "%02x", $0) }

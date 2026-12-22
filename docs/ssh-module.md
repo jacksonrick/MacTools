@@ -377,13 +377,15 @@ func ingest(_ bytes: ArraySlice<UInt8>) {
 - 中间：上传 `→` / 下载 `←`，只判"有没有选中"（文件和目录都能传），没选就置灰；双击目录进入，双击文件 = 下载到左栏当前目录并 `open`。
 - 列表：**三列 —— 名称 / 更新时间 / 大小**，点表头排序：同一列再点翻方向，换列用该列的默认方向（名称升序、时间与大小降序——点"大小"是想找最大的，给升序等于白点一次）；本地与远端各记一份排序；**目录恒在文件之前**，只在同类之间比大小/时间；排序在本地做，不重新请求。
 - 状态条：左边是连接/传输状态，右边是当前目录项数；**连接失败时这里不重复错误文案**（失败原因只在右栏失败态里说一次，窗口底部只留「连接失败」四个字）。
-- 拖拽：本地 → 远端（`NSDraggingSource` 提供 fileURL）；远端 → 本地 v1 简化为"下载到左栏当前目录"。
+- 拖拽：**从访达把文件 / 目录拖到右栏就上传**（`.dropDestination(for: URL.self)`，一次可带多个，文件和目录混着也行，落到右栏当前目录）；拖动经过时整块虚线高亮并写明"松开上传到哪个目录"，否则鼠标下面全是行视图，分不清松手会发生什么。远端 → 本地仍是"下载到左栏当前目录"。
+- 左栏读不出来时**必须说清是哪一种空**：`~/Documents` / `~/Desktop` / `~/Downloads` 受「文件与文件夹」权限保护，被拒时 `contentsOfDirectory` 抛 EPERM，界面给一张状态卡（点了去系统设置 › 隐私与安全性 › 文件与文件夹，附「重试」按钮 + 打开设置按钮）；被「隐藏点文件」挡掉时提示点栏头的眼睛；只有真的没东西才写"这个目录是空的"。三者的判定在 `SFTPSession.loadLocal` + `describeLocalFailure`。
 - 删除：`⌫` 或右键，带确认（列出前 3 个名字 + "共 N 项"）。
 
 ### 5.3 传输
 
 - 单文件 32KB 分块、顺序写（`withFile` 里一个 offset 循环），进度节流到 256KB 一次。
 - **目录是递归传的**：`uploadDirectory` 先按相对路径逐级 `mkdir`（`ensureDirectory` 用 `stat` 判断存在、同名文件明确报错），再逐个文件上传；`downloadDirectory` 先扫一遍远端树拿到总大小，再逐个文件落盘。进度报的是**整个目录的累计字节数**，否则中间那条进度会在每个文件开头从 0 跳一次。
+- **拖一批东西进来**：`SFTPConnection.upload(items:to:progress:)` 先把每一项要传的清单点清（目录走 `localFiles` 递归列一遍，这份清单直接复用，不重复扫树），再按**整批**累计字节报进度；目录合并策略与单条上传一致（远端同名目录往里补、同名文件覆盖）。
 - 中间那列**不再画竖向进度条**：底部状态栏已经有一条横向进度 + 文件名 + 百分比，两处同时跳只会让人分心（见第八轮修复表）。
 - 同名冲突：默认先问一句（目录是"合并覆盖"）。覆盖 / 跳过 / 重命名这套 P1 再做。
 - 取消：`Task.checkCancellation()` 落在每个文件开头和每 256KB 一次；被新任务顶掉不算失败（`catch is CancellationError` 直接返回）。
@@ -601,6 +603,24 @@ MACTOOLS_DEBUG_SNAPSHOT_DELAY_MS=8000 ...
 MACTOOLS_DEBUG_SSH_SEED=1 MACTOOLS_DEBUG_SNAPSHOT=/tmp/sheet.png \
 MACTOOLS_DEBUG_SNAPSHOT_STATE=ssh MACTOOLS_DEBUG_SSH_SHEET=editor ./MacTools
 ```
+
+### 体验修复（第十三轮，2026-11-30）
+
+| 现象 | 根因 | 处理 |
+|---|---|---|
+| 左栏进 `~/Documents` 一个文件都看不到，其实里面有一堆；系统设置里「文稿」也像是开着的 | 三层叠在一起：①`Info.plist` 里**没有任何 `NS*FolderUsageDescription`**，桌面 / 文稿 / 下载这三个 TCC 保护目录在缺说明键时可能不弹窗直接拒绝（EPERM），App 也就可能压根没在「文件与文件夹」里留下有效条目；②`loadLocal()` 用 `try?` 把错误吞成空数组，界面上和"空目录"一模一样；③本地那句"没有权限"写在 `notice` 里，紧跟其后的 `reloadRemote()` 成功就把 `notice = nil`，唯一一句提示也被抹掉 | ①`project.pbxproj` 补 `NSDocumentsFolderUsageDescription` / `NSDesktopFolderUsageDescription` / `NSDownloadsFolderUsageDescription` / `NSRemovableVolumesUsageDescription` / `NSNetworkVolumesUsageDescription`（`INFOPLIST_KEY_*`，Debug 与 Release 各一份）；②`loadLocal` 改成 `do/catch`，`describeLocalFailure` 把 EPERM（Cocoa 257 / POSIX EPERM、EACCES）翻成"哪个文件夹 + 去 系统设置 › 隐私与安全性 › 文件与文件夹 + 要不要重开 App + 错误码"，其它错误保留原文与 domain/code；③本地状态独立成 `localNotice`，不再被远端刷新冲掉；左栏空态区分"没权限 / 只有点文件 / 真是空目录"三种，没权限那张卡上直接给「打开系统设置」和「重试」 |
+| 想传文件只能先选中再点中间箭头，从访达拖进去没反应 | 右栏从来没注册 drop target（文档里写的"本地 → 远端拖拽"其实一直没实现） | 右栏整块 `.dropDestination(for: URL.self)`：一次可带多个文件 / 目录，落到当前远端目录，走新增的 `SFTPConnection.upload(items:to:)` 批量传（整批算一次进度），拖过时整块虚线高亮并写明"松开上传到哪里"；列表面板、路径栏、空白处都算目标（只认列表的话偏几像素就"有时候能传有时候不能"） |
+
+**若是升级后左栏仍然是空的**（授权记录还挂在旧签名上）：把那条记录清掉再让 App 重新申请。
+
+```bash
+# 只清 MacTools 自己的「文稿」授权，不动别的 App
+tccutil reset SystemPolicyDocumentsFolder dev.mactools.MacTools
+# 桌面 / 下载同理：SystemPolicyDesktopFolder / SystemPolicyDownloadsFolder
+```
+
+清完退出重开 MacTools，再进 `~/Documents`：系统会带着「SFTP 双栏的左侧要列出「文稿」里的文件…」这句理由重新问一次。
+签名是否稳定可以直接看：`codesign -d -r- /Applications/MacTools.app`，指定要求里是 `certificate root`（不是 cdhash）就说明跨构建能保住授权。
 
 ---
 

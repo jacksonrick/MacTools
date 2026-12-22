@@ -131,8 +131,8 @@ final class HUDRouter {
         // 其余工具没有顶部输入条：输入区在自己的卡片里（编解码 / 加解密），
         // 或者根本没有浮层（截图 / 组件 / 窗口 / 取色 / JSON）。
         case .module(.screenshot), .module(.calendar), .module(.systemMonitor),
-             .module(.weather), .module(.ssh), .module(.json), .module(.codec),
-             .module(.crypto), .module(.imageTools), .module(.colorPicker): ""
+             .module(.weather), .module(.ssh), .module(.devTools),
+             .module(.imageTools), .module(.colorPicker): ""
         }
     }
 
@@ -157,7 +157,7 @@ final class HUDRouter {
         case .quickApps:
             quickAppsQuery = value
         case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
-             .json, .codec, .crypto, .imageTools, .colorPicker:
+             .devTools, .imageTools, .colorPicker:
             return
         }
         controllers[module]?.didChangeText(value, router: self)
@@ -400,7 +400,7 @@ final class HUDRouter {
         case .quickApps:
             quickAppsQuery = ""
         case .screenshot, .calendar, .systemMonitor, .weather, .ssh,
-             .json, .codec, .crypto, .imageTools, .colorPicker:
+             .devTools, .imageTools, .colorPicker:
             break
         }
         textToken += 1
