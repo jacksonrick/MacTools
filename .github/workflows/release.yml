@@ -37,20 +37,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # ---------- 1. 先跑不打包的校验，别把坏代码打成安装包 ----------
-  check:
-    name: 校验
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 离线类型检查 + 布局断言
-        run: ./scripts/typecheck.sh --layout
-
-  # ---------- 2. 构建 arm64 安装包 ----------
+  # ---------- 1. 校验 + 构建 arm64 安装包（合并为一个 job：macos-26 托管机容量紧张，少占一次排队） ----------
   build:
-    name: 构建 arm64 dmg
-    needs: check
+    name: 校验并构建 arm64 dmg
     runs-on: macos-26
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -61,6 +50,9 @@ jobs:
       HAS_NOTARY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: 离线类型检查 + 布局断言
+        run: ./scripts/typecheck.sh --layout
 
       - name: 打印工具链版本
         run: |
@@ -273,7 +265,7 @@ jobs:
           path: dist/*.dmg
           retention-days: 14
 
-  # ---------- 3. 发 GitHub Release（仅 tag 触发，或手动填写了 tag） ----------
+  # ---------- 2. 发 GitHub Release（仅 tag 触发，或手动填写了 tag） ----------
   release:
     name: 发布 Release
     needs: build
