@@ -1,0 +1,51 @@
+# 提交 / PR 校验：离线类型检查 + 布局断言 + Release/Debug 真实编译
+#
+# 只跑 macOS runner（项目要求 macOS 26 SDK / Xcode 26，非 macOS 环境编不了）。
+# 自检（MACTOOLS_DEBUG_SELFTEST）依赖图形会话与辅助功能权限，不放进 CI；
+# 真正的打包发版由 release.yml 覆盖。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 校验与构建
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 打印工具链版本
+        run: |
+          xcodebuild -version
+          sw_vers
+          uname -m
+
+      - name: 离线类型检查 + 布局断言
+        run: ./scripts/typecheck.sh --layout
+
+      - name: 缓存 SPM 依赖
+        uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('MacTools.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: 构建 Debug
+        shell: bash
+        run: |
+          set -o pipefail
+          if ./scripts/build.sh Debug 2>&1 | tee build.log; then
+            exit 0
+          fi
+          echo "::error title=构建失败::$(tail -n 25 build.log | tr '\n' '|' | tr -d '\r' | sed 's/%/%25/g' | cut -c1-4000)"
+          exit 1

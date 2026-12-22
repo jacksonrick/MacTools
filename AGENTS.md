@@ -68,11 +68,11 @@ MacTools 是一个**从刘海展开的 macOS 菜单栏工具集**。没有 Dock 
 
 ### 3.2 功能类型（`ModulePresentation`）
 
-| 类型        | 语义             | 点一下                                  | 快捷键                          | 有浮层 | 例子                                 |
-| --------- | -------------- | ------------------------------------ | ---------------------------- | --- | ---------------------------------- |
-| `.page`   | 有独立浮层，用完即收     | 开 non-activating 浮层，接管键盘             | 可绑（`Action.targetModule` 非空） | 是   | 剪贴板 / 翻译 / 计算器 / 快捷应用              |
-| `.action` | 按下即执行，无界面      | 直接执行                                 | 可绑（`targetModule == nil`）    | 否   | 截图 / 取色                            |
-| `.widget` | 格子本身是完整内容      | 什么都不发生（`opensPageFromGrid == false`） | 不绑                           | 否   | 日历 / 快捷应用 / 系统监控              |
+| 类型        | 语义                    | 点一下                                  | 快捷键                          | 有浮层 | 例子                                      |
+| --------- | --------------------- | ------------------------------------ | ---------------------------- | --- | --------------------------------------- |
+| `.page`   | 有独立浮层，用完即收            | 开 non-activating 浮层，接管键盘             | 可绑（`Action.targetModule` 非空） | 是   | 剪贴板 / 翻译 / 计算器 / 快捷应用                   |
+| `.action` | 按下即执行，无界面             | 直接执行                                 | 可绑（`targetModule == nil`）    | 否   | 截图 / 取色                                 |
+| `.widget` | 格子本身是完整内容             | 什么都不发生（`opensPageFromGrid == false`） | 不绑                           | 否   | 日历 / 快捷应用 / 系统监控                        |
 | `.window` | 点格子开常规 mac 窗口（工作台/工具） | 开常规 mac 窗口（`NSApp` 临时 `.regular`）    | 绑（`openToolWindow` 分支）       | 否   | 开发工具（JSON / 编解码 / 加解密）/ SSH / 图片工具 / 天气 |
 
 判定三问：
@@ -118,7 +118,7 @@ MacTools 是一个**从刘海展开的 macOS 菜单栏工具集**。没有 Dock 
 | 日历   | `.widget` | 2×2 | —        | 无                                                                                                                                                               | 无                                            | —                   |
 | 快捷应用 | `.widget` | 3×2 | —        | 无（管理在设置里）                                                                                                                                                       | `kv` 应用列表                                    | 快捷应用（增删、拖拽排序）       |
 | 系统监控 | `.widget` | 2×2 | —        | 无                                                                                                                                                               | 无                                            | 灵动岛（刷新间隔 1–5s）      |
-| 天气   | `.window` | 2×1 | —        | 常规窗口（纯展示）：实时天气 + 未来 7 天逐日预报（省+市全称与当前时间、更新时间、当前温度/现象/高低温、7 天图标与高低温）；点组件即开窗并强制刷新（绕过 10 分钟冷却、不使用缓存），无其它交互 | `kv` 配置 + 快照（7 天预报只在内存，每次开窗重拉） | 天气（Host、Key、城市）     |
+| 天气   | `.window` | 2×1 | —        | 常规窗口（纯展示）：实时天气 + 未来 7 天逐日预报（省+市全称与当前时间、更新时间、当前温度/现象/高低温、7 天图标与高低温）；点组件即开窗并强制刷新（绕过 10 分钟冷却、不使用缓存），无其它交互                                                          | `kv` 配置 + 快照（7 天预报只在内存，每次开窗重拉）               | 天气（Host、Key、城市）     |
 | SSH  | `.window` | 3×1 | `⌥S`     | 常规窗口：侧栏主机管理（分组 / CRUD / 测试连接）+ 终端标签 + SFTP 双栏                                                                                                                   | `ssh_groups` / `ssh_hosts` / `ssh_bookmarks` | SSH（字号、滚回行数、常用目录）   |
 | 开发工具 | `.window` | 1×1 | 未绑       | 常规窗口：一级 JSON / 编解码 / 加解密，二级为各工具功能页（JSON：格式化 / 压缩 / Java / Python；编解码：URL / Base64 / Unicode / JWT；加解密：摘要 / AES / RSA）                                           | 无（纯内存，关窗保留一级标签、清空内部数据）                       | —                   |
 | 图片工具 | `.window` | 1×1 | 未绑       | 常规窗口：转换 / 压缩（输出格式、JPEG 质量、PNG 减色、长边上限、输出目录，可另存 / 替换源文件）+ Base64 图片（Base64 → 图片 / 图片 → Base64，输入上限均 1 MB）+ 二维码（文字生成上限 1000 字符，可保存 / 复制图片；剪贴板 / 拖入 / 选文件识别），可拖入文件 | 无（`UserDefaults` 只记上次目录）                     | —                   |
@@ -127,6 +127,7 @@ MacTools 是一个**从刘海展开的 macOS 菜单栏工具集**。没有 Dock 
 当前默认布局 7×4 = 28 格中占 26 格：SSH 的 3×1 落在第 4 行左端（`(0,3)`），其后是图片工具（`(3,3)`）与取色（`(4,3)`），第 4 行末尾两格留空。**模块顺序即默认落位**：前 5 个单格（剪贴板 / 截图 / 翻译 / 计算器 / 开发工具）先铺首行，再排组件，最后才排图片工具 / 取色 —— 这套三段式由 `ModuleID.prefersLeadingRow` 控制，删掉它会让默认布局退回 5 行 6 洞。加模块只能追加在 `ModuleID` 末尾，除非同时更新断言与迁移逻辑。JSON / 编解码 / 加解密已合并为「开发工具」，布局版本 `islandLayoutVersion` 随之为 5。
 
 ---
+
 
 ## 5. 目录与依赖方向
 
@@ -253,7 +254,6 @@ App → Modules → Core → DesignSystem
 
 翻译凭据同理。新增敏感字段时在代码注释里写明这两条。
 
-
 ### 8.5 日志
 
 只用 `Log.trace`（Debug + `MACTOOLS_DEBUG_TRACE=1` 才输出，Release 编译成空）。禁止 `print`、禁止把日志写文件。日志要写"为什么关心这件事"，不是复述代码。
@@ -344,8 +344,6 @@ ActivationPolicy.shared.release(self, closing: window)  // windowWillClose
 38. **状态点的颜色只有一份**：侧栏主机行和标签栏说的是同一件事（这台连没连），颜色映射写成两个 `switch` 早晚会走散 —— 标签绿了、侧栏还灰着，用户读到的不是"两种显示"，而是"没连上"。统一走 `SSHPhaseDot`；多标签合成一个状态时按优先级取（`SSHSessionManager.dominant`：已连接 > 连接中 > 失败 > 已断开 > 准备中），**不能取最后一个标签**，否则刚连上的绿会被一个断掉的旧标签压回灰。`nil` = 这个窗口里没开过会话，保持原灰点。
 39. **OSC 7 给的是 URL，不是路径**：终端上报的"当前目录"长这样 `file://主机名/home/user`，拿 `abbreviatingWithTildeInPath` 处理没用（它不是路径），原样贴到状态栏就像一条报错。要么解析成路径（注意主机名和 URL 里的转义），要么就别显示 —— 现在选后者，状态栏只留 `user@host · 状态`。SwiftTerm 的 `hostCurrentDirectoryUpdate` 是**必需** delegate 方法，删不掉，留空实现并写清原因。
 40. **目录传输的进度按"整个目录"报**：远端建目录要按相对路径逐级来（SFTP 的 `mkdir` 不建父目录；用 `stat` 判断已存在，别靠 catch 错误 —— v3 的状态码分不出 `EEXIST`）。进度按单文件报的话，中间那条进度会在每个文件开头从 0 跳一次，看起来像传了很多遍。递归循环里放 `Task.checkCancellation()`，取消后 `catch is CancellationError` 不要标成失败（那多半是新任务顶掉了旧任务）。
-41. **SwiftTerm 的滚动条不能用，得自己画**：它挂的是 `legacy` 样式的 `NSScroller`（15pt 宽、上下带箭头），独立于 `NSScrollView`，画出来只是右下角一块孤零零的白色圆角 —— 实测被当成"横向滚动条"，而且 `knobProportion` 随滚回量缩到 0.01，滚动越多越"不跟手"。改 `scrollerStyle = .overlay` 不会变好：AppKit 的 overlay 外观要靠 `NSScrollView` 驱动淡入，单独挂着**一个像素都不画**。正解是隐藏它、在那 15pt 轨道里自绘一根 4pt 滑块（`TerminalScrollbarView`），位置/比例/可滚性读 `scrollPosition` / `scrollThumbsize` / `canScroll`，拖动调 `scroll(toPosition:)`。注意 `getEffectiveWidth` 按 `scroller.frame.width` 扣列宽且是 private，**那 15pt 收不回来** —— 正好当右内边距（`rightInset = 0`），别再叠加 12pt，否则右边明显比左边宽。
-42. **终端预览内容要等真实列数出来再喂**：`MacTerminalView` 建出来是默认 80 列，`makeNSView` 里立刻 `feed` 会先按 80 列折行，之后拉宽也只是把断行重新排成更碎的竖排单词。要等第一次 `sizeChanged(source:newCols:newRows:)`（那是 SwiftUI 布局完、`setFrameSize` 跑过之后的真实列数）再喂。抓终端版式快照必须用 `MACTOOLS_DEBUG_SNAPSHOT_STATE=ssh-scroll`（`SSHSession.preview` 造 400 行滚回）—— 没有滚回内容 `canScroll` 为假，滚动条根本不出现，截出来会以为"没生效"。
 
 ---
 

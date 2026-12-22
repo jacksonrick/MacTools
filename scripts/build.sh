@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CONFIG="${1:-Debug}"
+shift || true  # 其余参数原样透传给 xcodebuild，例如 MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION=42
 
 if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then
   export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
@@ -32,4 +33,5 @@ xcodebuild \
   -configuration "$CONFIG" \
   -derivedDataPath ./build \
   "${SWIFT_FLAGS[@]}" \
+  "$@" \
   build

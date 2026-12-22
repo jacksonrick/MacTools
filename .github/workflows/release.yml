@@ -1,0 +1,294 @@
+# 打包发版：macOS 26 / arm64（Apple Silicon）
+#
+# 触发方式：
+#   1. 打 tag：`git tag v1.0.0 && git push origin v1.0.0` → 校验 + 构建 + 自动创建 GitHub Release
+#   2. 手动：Actions → Release → Run workflow
+#      - tag 留空：只构建并上传 artifacts（dmg 保留 14 天），不发 Release
+#      - tag 填 v1.0.0：用当前分支的 commit 构建并创建（或更新）该 tag 的 Release
+#
+# 说明：
+#   - 工程要求 macOS 26 SDK / Xcode 26（Swift 6），runner 固定 `macos-26`（Apple Silicon / arm64，
+#     镜像自带 Xcode 26.x）。当前只构建 arm64，不产 x86_64 包。
+#   - 默认不签名：工程里 CODE_SIGN_IDENTITY = "-"（ad-hoc）。分发的 dmg 下载后带 quarantine，
+#     用户首次打开需要 `xattr -cr /Applications/MacTools.app`。要直接双击安装，在仓库
+#     Settings → Secrets 配好 Apple 开发者凭据，workflow 会自动重签 + 公证：
+#       APPLE_CERTIFICATE          Developer ID Application 证书 .p12 的 base64
+#       APPLE_CERTIFICATE_PASSWORD .p12 密码
+#       APPLE_SIGNING_IDENTITY     可选；不填则自动取导入的 Developer ID Application 身份
+#       APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID  公证（notarytool，填了才做）
+#   - 自检（selftest）依赖图形会话与辅助功能权限，runner 上不跑；这里的入口校验是
+#     `scripts/typecheck.sh --layout`（离线类型检查 + 布局内核断言）与真实 Release 编译。
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "只构建不发版可留空；发版请填 v1.0.0 这样的 tag"
+        required: false
+        default: ""
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------- 1. 先跑不打包的校验，别把坏代码打成安装包 ----------
+  check:
+    name: 校验
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 离线类型检查 + 布局断言
+        run: ./scripts/typecheck.sh --layout
+
+  # ---------- 2. 构建 arm64 安装包 ----------
+  build:
+    name: 构建 arm64 dmg
+    needs: check
+    runs-on: macos-26
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      dmg: ${{ steps.version.outputs.dmg }}
+    env:
+      HAS_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      HAS_NOTARY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 打印工具链版本
+        run: |
+          xcodebuild -version
+          sw_vers
+          uname -m
+
+      - name: 解析版本与 tag
+        id: version
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG=""
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
+          else
+            TAG="$INPUT_TAG"
+          fi
+          if [[ -n "$TAG" ]]; then
+            case "$TAG" in
+              v*) ;;
+              *) echo "::error title=tag 格式错误::发版 tag 需以 v 开头（例如 v1.0.0），收到：$TAG"; exit 1 ;;
+            esac
+            VERSION="${TAG#v}"
+          else
+            # 手动只构建不发版：用工程里现有的 MARKETING_VERSION
+            VERSION=$(grep -m1 'MARKETING_VERSION = ' MacTools.xcodeproj/project.pbxproj \
+              | sed -E 's/.*MARKETING_VERSION = ([^;]+);/\1/' | tr -d '[:space:]')
+          fi
+          BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
+          DMG="MacTools-${VERSION}-arm64.dmg"
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "build=$BUILD_NUMBER"
+            echo "dmg=$DMG"
+          } >> "$GITHUB_OUTPUT"
+          echo "版本：$VERSION（build $BUILD_NUMBER），tag：${TAG:-无}，产物：$DMG"
+
+      - name: 缓存 SPM 依赖
+        uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('MacTools.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: 构建 Release
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build }}
+        run: |
+          set -o pipefail
+          # 版本号从 tag / 工程配置注入到 Info.plist；失败时把末尾日志打成 annotation。
+          if ./scripts/build.sh Release \
+              MARKETING_VERSION="$VERSION" \
+              CURRENT_PROJECT_VERSION="$BUILD_NUMBER" 2>&1 | tee build.log; then
+            exit 0
+          fi
+          echo "::error title=构建失败::$(tail -n 25 build.log | tr '\n' '|' | tr -d '\r' | sed 's/%/%25/g' | cut -c1-4000)"
+          exit 1
+
+      # ---------- 可选：Developer ID 重签（配了 APPLE_CERTIFICATE 才会走） ----------
+      - name: 导入 Developer ID 证书
+        if: env.HAS_SIGNING == 'true'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          KEYCHAIN_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          CERT_PATH="$RUNNER_TEMP/apple-developer-id.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -k "$KEYCHAIN_PATH" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
+          rm -f "$CERT_PATH"
+
+          IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
+          if [[ -z "$IDENTITY" ]]; then
+            IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+              | awk -F'"' '/Developer ID Application/ {print $2; exit}')
+          fi
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::error title=找不到签名证书::.p12 里没有可用的 Developer ID Application 身份"
+            exit 1
+          fi
+          {
+            echo "SIGN_KEYCHAIN=$KEYCHAIN_PATH"
+            echo "SIGN_IDENTITY=$IDENTITY"
+          } >> "$GITHUB_ENV"
+          echo "签名身份：$IDENTITY"
+
+      - name: 用 Developer ID 重签
+        if: env.HAS_SIGNING == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release/MacTools.app"
+          # 先签嵌套的第三方 framework（SoulverCore），再签 App 本体。
+          # entitlements 与工程一致（Config/MacTools.entitlements）。
+          if [[ -d "$APP/Contents/Frameworks" ]]; then
+            while IFS= read -r -d '' fw; do
+              codesign --force --options runtime --timestamp \
+                --keychain "$SIGN_KEYCHAIN" --sign "$SIGN_IDENTITY" "$fw"
+            done < <(find "$APP/Contents/Frameworks" -maxdepth 1 -name '*.framework' -print0)
+          fi
+          codesign --force --options runtime --timestamp \
+            --keychain "$SIGN_KEYCHAIN" \
+            --entitlements "$GITHUB_WORKSPACE/Config/MacTools.entitlements" \
+            --sign "$SIGN_IDENTITY" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv --verbose=2 "$APP" 2>&1 \
+            | grep -E "Identifier|TeamIdentifier|Authority|Timestamp|flags" || true
+
+      - name: 公证 App（需要 APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID）
+        if: env.HAS_NOTARY == 'true'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release/MacTools.app"
+          ZIP="$RUNNER_TEMP/MacTools-notarize.zip"
+          ditto -c -k --keepParent "$APP" "$ZIP"
+          xcrun notarytool submit "$ZIP" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait --timeout 30m
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          rm -f "$ZIP"
+
+      # ---------- 制作 DMG（hdiutil，不依赖 Finder） ----------
+      - name: 制作 DMG
+        shell: bash
+        env:
+          DMG_NAME: ${{ steps.version.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release/MacTools.app"
+          ARCHS=$(lipo -archs "$APP/Contents/MacOS/MacTools")
+          echo "可执行文件架构：$ARCHS"
+          if [[ "$ARCHS" != "arm64" ]]; then
+            echo "::error title=架构不符::期望只含 arm64，实际：$ARCHS"
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"
+
+          mkdir -p dist
+          STAGE=$(mktemp -d)
+          ditto "$APP" "$STAGE/MacTools.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "MacTools" -srcfolder "$STAGE" -ov -format UDZO \
+            "dist/$DMG_NAME"
+          rm -rf "$STAGE"
+          ls -lh dist
+
+      - name: 公证 DMG（需要 APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID）
+        if: env.HAS_NOTARY == 'true'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          DMG_NAME: ${{ steps.version.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          DMG="dist/$DMG_NAME"
+          xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait --timeout 30m
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+
+      - name: 收集安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: MacTools-macos-arm64
+          if-no-files-found: error
+          path: dist/*.dmg
+          retention-days: 14
+
+  # ---------- 3. 发 GitHub Release（仅 tag 触发，或手动填写了 tag） ----------
+  release:
+    name: 发布 Release
+    needs: build
+    if: needs.build.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载安装包
+        uses: actions/download-artifact@v4
+        with:
+          name: MacTools-macos-arm64
+          path: dist
+
+      - name: 列出安装包
+        run: ls -lh dist
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ needs.build.outputs.tag }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(needs.build.outputs.tag, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.dmg
